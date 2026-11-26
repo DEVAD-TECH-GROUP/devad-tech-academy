@@ -1,74 +1,129 @@
+
 import mongoose from "mongoose";
 import { LESSON_TYPES } from "../../utils/constants.js";
 
 const lessonSchema = new mongoose.Schema(
   {
-    // ── References ────────────────────────────────────
+    // ========================================================
+    // REFERENCES
+    // ========================================================
+
     course: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Course",
       required: true,
+      index: true,
     },
+
     module: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Module",
       required: true,
+      index: true,
     },
 
-    // ── Basic info ────────────────────────────────────
+    // ========================================================
+    // LESSON INFORMATION
+    // ========================================================
+
     title: {
       type: String,
-      required: [true, "Lesson title is required"],
+      required: true,
       trim: true,
-      maxlength: [100, "Title cannot exceed 100 characters"],
+      maxlength: 100,
     },
+
     description: {
       type: String,
-      maxlength: [500, "Description cannot exceed 500 characters"],
+      trim: true,
+      maxlength: 500,
       default: null,
     },
 
-    // ── Type ──────────────────────────────────────────
     type: {
       type: String,
       enum: Object.values(LESSON_TYPES),
       default: LESSON_TYPES.VIDEO,
     },
 
-    // ── Video ─────────────────────────────────────────
+    // ========================================================
+    // VIDEO INFORMATION
+    // ========================================================
+
     video: {
-      public_id: { type: String, default: null },
-      url: { type: String, default: null },
-      duration: { type: Number, default: 0 }, // in minutes
-      thumbnail: { type: String, default: null },
+      public_id: {
+        type: String,
+        default: null,
+      },
+
+      // Retained for compatibility and instructor-side
+      // management. Do not expose this directly to students.
+      url: {
+        type: String,
+        default: null,
+      },
+
+      // Duration is stored in minutes.
+      duration: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
+
+      thumbnail: {
+        type: String,
+        default: null,
+      },
+
+      // Cloudinary delivery type:
+      // upload | private | authenticated
+      //
+      // No default is intentional for legacy compatibility.
+      deliveryType: {
+        type: String,
+        enum: ["upload", "private", "authenticated"],
+      },
+
+      // Cloudinary resource type.
+      resourceType: {
+        type: String,
+        enum: ["image", "video", "raw"],
+      },
     },
 
-    // ── Text content ──────────────────────────────────
+    // ========================================================
+    // TEXT CONTENT
+    // ========================================================
+
     content: {
       type: String,
-      default: null,
+      default: "",
     },
 
-    // ── Order ─────────────────────────────────────────
+    // ========================================================
+    // ORDER AND PUBLICATION
+    // ========================================================
+
     order: {
       type: Number,
       required: true,
       default: 0,
     },
 
-    // ── Free preview ──────────────────────────────────
     isFreePreview: {
       type: Boolean,
       default: false,
     },
 
-    // ── Status ────────────────────────────────────────
     isPublished: {
       type: Boolean,
       default: false,
     },
 
-    // ── Resources ─────────────────────────────────────
+    // ========================================================
+    // RESOURCES
+    // ========================================================
+
     resources: [
       {
         type: mongoose.Schema.Types.ObjectId,
@@ -76,10 +131,13 @@ const lessonSchema = new mongoose.Schema(
       },
     ],
 
-    // ── Notes ─────────────────────────────────────────
+    // ========================================================
+    // NOTES
+    // ========================================================
+
     notes: {
       type: String,
-      default: null,
+      default: "",
     },
   },
   {
@@ -87,8 +145,15 @@ const lessonSchema = new mongoose.Schema(
   }
 );
 
-// ── Index ─────────────────────────────────────────────────
-lessonSchema.index({ course: 1, module: 1, order: 1 });
+// ============================================================
+// INDEXES
+// ============================================================
+
+lessonSchema.index({
+  course: 1,
+  module: 1,
+  order: 1,
+});
 
 const Lesson = mongoose.model("Lesson", lessonSchema);
 

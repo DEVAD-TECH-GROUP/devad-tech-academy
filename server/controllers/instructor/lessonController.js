@@ -473,11 +473,15 @@ export const uploadVideo = asyncHandler(async (req, res) => {
   }
 
   lesson.video = {
-    public_id: req.file.public_id,
-    url: videoUrl,
-    duration,
-    thumbnail: req.body.thumbnail || null,
-  };
+  public_id: req.file.public_id,
+  url: videoUrl,
+  duration,
+  thumbnail: req.body.thumbnail || null,
+  deliveryType: "authenticated",
+  resourceType: "video",
+};
+
+
 
   await lesson.save();
 
@@ -564,12 +568,14 @@ export const uploadResource = asyncHandler(async (req, res) => {
 
     type: resourceType,
 
-    file: {
-      public_id: req.file.public_id,
-      url: fileUrl,
-      size: req.file.size || req.file.bytes || 0,
-      format: req.file.mimetype || null,
-    },
+   file: {
+  public_id: req.file.public_id,
+  url: fileUrl,
+  size: req.file.size || req.file.bytes || 0,
+  format: req.file.mimetype || null,
+  deliveryType: "authenticated",
+  resourceType: "raw",
+},
 
     isPublic: false,
   });
