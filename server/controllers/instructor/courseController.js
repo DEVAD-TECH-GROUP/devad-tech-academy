@@ -8,6 +8,7 @@ import CourseThumbnail from "../../models/course/Thumbnail.js";
 import FAQ from "../../models/course/FAQ.js";
 import Resource from "../../models/course/Resource.js";
 import Enrollment from "../../models/learning/Enrollment.js";
+
 import paginate from "../../utils/pagination.js";
 import sendResponse from "../../utils/sendResponse.js";
 import asyncHandler from "../../middlewares/error/asyncHandler.js";
@@ -15,15 +16,14 @@ import asyncHandler from "../../middlewares/error/asyncHandler.js";
 import {
   createCourseValidator,
   updateCourseValidator,
+  validateCoursePricing,
 } from "../../validators/instructor/courseValidator.js";
 
 import { COURSE_STATUS } from "../../utils/constants.js";
 
-/**
- * ============================================================
- * GET MY COURSES
- * ============================================================
- */
+// ============================================================
+// GET MY COURSES
+// ============================================================
 export const getMyCourses = asyncHandler(async (req, res) => {
   const {
     page,
@@ -77,16 +77,9 @@ export const getMyCourses = asyncHandler(async (req, res) => {
   );
 });
 
-/**
- * ============================================================
- * CREATE COURSE
- * ============================================================
- */
-/**
- * ============================================================
- * CREATE COURSE
- * ============================================================
- */
+// ============================================================
+// CREATE COURSE
+// ============================================================
 export const createCourse = asyncHandler(async (req, res) => {
   const {
     error,
@@ -121,11 +114,8 @@ export const createCourse = asyncHandler(async (req, res) => {
 
   const course = await Course.create({
     ...value,
-
     instructor: req.user._id,
-
     status: COURSE_STATUS.DRAFT,
-
     approvedBy: null,
     approvedAt: null,
     rejectionReason: null,
@@ -145,11 +135,9 @@ export const createCourse = asyncHandler(async (req, res) => {
   );
 });
 
-/**
- * ============================================================
- * GET SINGLE COURSE
- * ============================================================
- */
+// ============================================================
+// GET SINGLE COURSE
+// ============================================================
 export const getCourse = asyncHandler(async (req, res) => {
   const course = await Course.findOne({
     _id: req.params.id,
@@ -167,11 +155,10 @@ export const getCourse = asyncHandler(async (req, res) => {
       "instructor",
       "firstName lastName email"
     )
-
     .populate(
-  "thumbnail",
-  "title description image category"
-);
+      "thumbnail",
+      "title description image category"
+    );
 
   if (!course) {
     return sendResponse(
@@ -189,19 +176,17 @@ export const getCourse = asyncHandler(async (req, res) => {
   );
 });
 
-/**
- * ============================================================
- * GET COMPLETE COURSE BUILD DATA
- *
- * Returns:
- * Course
- * Modules
- * Lessons
- * Projects
- * FAQs
- * Resources
- * ============================================================
- */
+// ============================================================
+// GET COMPLETE COURSE BUILD DATA
+//
+// Returns:
+// Course
+// Modules
+// Lessons
+// Projects
+// FAQs
+// Resources
+// ============================================================
 export const getCourseBuildData = asyncHandler(
   async (req, res) => {
     const { id } = req.params;
@@ -230,12 +215,10 @@ export const getCourseBuildData = asyncHandler(
         "approvedBy",
         "firstName lastName email"
       )
-.populate(
-  "thumbnail",
-  "title description image category"
-)
-
-      ;
+      .populate(
+        "thumbnail",
+        "title description image category"
+      );
 
     if (!course) {
       return sendResponse(
@@ -323,16 +306,10 @@ export const getCourseBuildData = asyncHandler(
   }
 );
 
-/**
- * ============================================================
- * UPDATE COURSE
- * ============================================================
- */
-/**
- * ============================================================
- * UPDATE COURSE
- * ============================================================
- */
+
+// ============================================================
+// UPDATE COURSE
+// ============================================================
 export const updateCourse = asyncHandler(async (req, res) => {
   const {
     error,
@@ -362,14 +339,7 @@ export const updateCourse = asyncHandler(async (req, res) => {
     );
   }
 
-  /**
-   * Validate a newly selected thumbnail.
-   *
-   * If thumbnail is null, the instructor is
-   * intentionally removing the current thumbnail.
-   *
-   * If thumbnail is undefined, leave it unchanged.
-   */
+  // Validate a newly selected thumbnail.
   if (
     value.thumbnail !== undefined &&
     value.thumbnail !== null
@@ -388,10 +358,7 @@ export const updateCourse = asyncHandler(async (req, res) => {
     }
   }
 
-  /**
-   * Prevent instructors from changing
-   * approval-controlled fields.
-   */
+  // Prevent instructors from changing approval-controlled fields.
   delete value.status;
   delete value.approvedBy;
   delete value.approvedAt;
@@ -400,10 +367,7 @@ export const updateCourse = asyncHandler(async (req, res) => {
   delete value.instructor;
   delete value.slug;
 
-  /**
-   * If a rejected course is edited again,
-   * clear the rejection reason.
-   */
+  // Clear rejection reason when a rejected course is edited.
   if (
     course.status === COURSE_STATUS.REJECTED &&
     Object.keys(value).length > 0
@@ -411,13 +375,92 @@ export const updateCourse = asyncHandler(async (req, res) => {
     course.rejectionReason = null;
   }
 
+  // Convert Mongoose subdocuments into plain objects.
+  const toPlainObject = (value) => {
+    if (!value) return {};
+
+    return typeof value.toObject === "function"
+      ? value.toObject()
+      : { ...value };
+  };
+
+  // Merge installment settings without resetting omitted fields.
+  const mergedInstallments = {
+    enabled: false,
+    count: 0,
+    interval: "monthly",
+    ...toPlainObject(course.installments),
+    ...(value.installments || {}),
+  };
+
+  // Merge course settings.
+  const mergedSettings = {
+    enrollmentType: "open",
+    hasCertificate: true,
+    hasDiscussion: true,
+    dripContent: false,
+    allowDownloads: true,
+    ...toPlainObject(course.settings),
+    ...(value.settings || {}),
+  };
+
+  // Merge live class settings.
+  const mergedLiveClasses = {
+    enabled: false,
+    frequency: "weekly",
+    duration: 60,
+    platform: "devad-live",
+    description: null,
+    ...toPlainObject(course.liveClasses),
+    ...(value.liveClasses || {}),
+  };
+
+  // Validate the complete resulting pricing configuration.
+  const pricingValidation = validateCoursePricing({
+    price:
+      value.price !== undefined
+        ? value.price
+        : course.price,
+
+    isFree:
+      value.isFree !== undefined
+        ? value.isFree
+        : course.isFree,
+
+    discountPrice:
+      value.discountPrice !== undefined
+        ? value.discountPrice
+        : course.discountPrice ?? null,
+
+    discountExpiry:
+      value.discountExpiry !== undefined
+        ? value.discountExpiry
+        : course.discountExpiry ?? null,
+
+    installments: mergedInstallments,
+  });
+
+  if (pricingValidation.error) {
+    return sendResponse(
+      res,
+      400,
+      pricingValidation.error.details
+        .map((detail) => detail.message)
+        .join(", ")
+    );
+  }
+
+  // Apply validated top-level fields.
   Object.assign(course, value);
+
+  // Apply fully merged nested objects.
+  course.installments = mergedInstallments;
+  course.settings = mergedSettings;
+  course.liveClasses = mergedLiveClasses;
 
   await course.save();
 
-  const updatedCourse = await Course.findById(
-    course._id
-  )
+  const updatedCourse = await Course.findById(course._id)
     .populate(
       "category",
       "name slug description icon color"
@@ -443,21 +486,18 @@ export const updateCourse = asyncHandler(async (req, res) => {
   );
 });
 
-/**
- * ============================================================
- * DELETE COURSE
- * ============================================================
- *
- * Only DRAFT and REJECTED courses can be deleted.
- *
- * Also removes:
- * - Modules
- * - Lessons
- * - Projects
- * - FAQs
- * - Resources
- * ============================================================
- */
+// ============================================================
+// DELETE COURSE
+//
+// Only DRAFT and REJECTED courses can be deleted.
+//
+// Also removes:
+// - Modules
+// - Lessons
+// - Projects
+// - FAQs
+// - Resources
+// ============================================================
 export const deleteCourse = asyncHandler(async (req, res) => {
   const course = await Course.findOne({
     _id: req.params.id,
@@ -566,11 +606,9 @@ export const deleteCourse = asyncHandler(async (req, res) => {
   }
 });
 
-/**
- * ============================================================
- * SUBMIT COURSE FOR REVIEW
- * ============================================================
- */
+// ============================================================
+// SUBMIT COURSE FOR REVIEW
+// ============================================================
 export const submitForReview = asyncHandler(
   async (req, res) => {
     const course = await Course.findOne({
@@ -586,12 +624,9 @@ export const submitForReview = asyncHandler(
       );
     }
 
-    /**
-     * Already pending review.
-     */
+    // Already pending review.
     if (
-      course.status ===
-      COURSE_STATUS.PENDING_REVIEW
+      course.status === COURSE_STATUS.PENDING_REVIEW
     ) {
       return sendResponse(
         res,
@@ -600,10 +635,7 @@ export const submitForReview = asyncHandler(
       );
     }
 
-    /**
-     * Published courses should not be resubmitted
-     * through the instructor endpoint.
-     */
+    // Published courses cannot be resubmitted.
     if (
       course.status === COURSE_STATUS.PUBLISHED
     ) {
@@ -614,9 +646,7 @@ export const submitForReview = asyncHandler(
       );
     }
 
-    /**
-     * Basic content validation before submission.
-     */
+    // Validate course content before submission.
     const [
       moduleCount,
       lessonCount,
@@ -662,15 +692,12 @@ export const submitForReview = asyncHandler(
       );
     }
 
-    /**
-     * Update course statistics before submission.
-     */
+    // Update course statistics.
     course.totalModules = moduleCount;
     course.totalLessons = lessonCount;
     course.totalProjects = projectCount;
 
-    course.status =
-      COURSE_STATUS.PENDING_REVIEW;
+    course.status = COURSE_STATUS.PENDING_REVIEW;
 
     course.approvedBy = null;
     course.approvedAt = null;
@@ -687,15 +714,12 @@ export const submitForReview = asyncHandler(
   }
 );
 
-/**
- * ============================================================
- * PUBLISH COURSE
- *
- * Kept for backward compatibility with existing frontend.
- *
- * Internally uses the same review submission logic.
- * ============================================================
- */
+// ============================================================
+// PUBLISH COURSE
+//
+// Kept for backward compatibility with existing frontend.
+// Internally uses the same review submission logic.
+// ============================================================
 export const publishCourse = asyncHandler(
   async (req, res) => {
     const course = await Course.findOne({
@@ -712,8 +736,7 @@ export const publishCourse = asyncHandler(
     }
 
     if (
-      course.status ===
-      COURSE_STATUS.PUBLISHED
+      course.status === COURSE_STATUS.PUBLISHED
     ) {
       return sendResponse(
         res,
@@ -723,8 +746,7 @@ export const publishCourse = asyncHandler(
     }
 
     if (
-      course.status ===
-      COURSE_STATUS.PENDING_REVIEW
+      course.status === COURSE_STATUS.PENDING_REVIEW
     ) {
       return sendResponse(
         res,
@@ -771,8 +793,7 @@ export const publishCourse = asyncHandler(
     course.totalLessons = lessonCount;
     course.totalProjects = projectCount;
 
-    course.status =
-      COURSE_STATUS.PENDING_REVIEW;
+    course.status = COURSE_STATUS.PENDING_REVIEW;
 
     course.approvedBy = null;
     course.approvedAt = null;
@@ -789,11 +810,9 @@ export const publishCourse = asyncHandler(
   }
 );
 
-/**
- * ============================================================
- * GET COURSE ANALYTICS
- * ============================================================
- */
+// ============================================================
+// GET COURSE ANALYTICS
+// ============================================================
 export const getCourseAnalytics = asyncHandler(
   async (req, res) => {
     const course = await Course.findOne({
@@ -872,13 +891,11 @@ export const getCourseAnalytics = asyncHandler(
   }
 );
 
-/**
- * ============================================================
- * REBUILD COURSE STATISTICS
- *
- * Useful after modules/lessons/projects are changed.
- * ============================================================
- */
+// ============================================================
+// REBUILD COURSE STATISTICS
+//
+// Useful after modules/lessons/projects are changed.
+// ============================================================
 export const rebuildCourseStatistics =
   asyncHandler(async (req, res) => {
     const course = await Course.findOne({
@@ -916,9 +933,7 @@ export const rebuildCourseStatistics =
       (total, lesson) => {
         return (
           total +
-          Number(
-            lesson.video?.duration || 0
-          )
+          Number(lesson.video?.duration || 0)
         );
       },
       0
@@ -943,3 +958,4 @@ export const rebuildCourseStatistics =
       }
     );
   });
+

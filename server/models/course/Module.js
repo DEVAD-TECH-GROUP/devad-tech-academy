@@ -1,45 +1,56 @@
+
 import mongoose from "mongoose";
 
 const moduleSchema = new mongoose.Schema(
   {
-    // ── Course reference ──────────────────────────────
     course: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Course",
       required: true,
     },
 
-    // ── Basic info ────────────────────────────────────
     title: {
       type: String,
-      required: [true, "Module title is required"],
+      required: true,
       trim: true,
-      maxlength: [100, "Title cannot exceed 100 characters"],
+      maxlength: 100,
     },
+
     description: {
       type: String,
-      maxlength: [500, "Description cannot exceed 500 characters"],
+      maxlength: 500,
       default: null,
     },
 
-    // ── Order ─────────────────────────────────────────
     order: {
       type: Number,
       required: true,
       default: 0,
     },
 
-    // ── Stats ─────────────────────────────────────────
+    // Installment stage required to access this module.
+    // Stage 1 is available after the first installment.
+    accessStage: {
+      type: Number,
+      required: true,
+      default: 1,
+      min: 1,
+      validate: {
+        validator: Number.isInteger,
+        message: "Access stage must be a whole number",
+      },
+    },
+
     totalLessons: {
       type: Number,
       default: 0,
     },
+
     totalDuration: {
       type: Number,
-      default: 0, // in minutes
+      default: 0,
     },
 
-    // ── Status ────────────────────────────────────────
     isPublished: {
       type: Boolean,
       default: false,
@@ -50,8 +61,8 @@ const moduleSchema = new mongoose.Schema(
   }
 );
 
-// ── Index ─────────────────────────────────────────────────
 moduleSchema.index({ course: 1, order: 1 });
+moduleSchema.index({ course: 1, accessStage: 1 });
 
 const Module = mongoose.model("Module", moduleSchema);
 

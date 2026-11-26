@@ -1,37 +1,38 @@
 import mongoose from "mongoose";
-import createSlug from "../../utils/slugify.js";
+
+import { createSlug } from "../../utils/slugify.js";
 import { COURSE_STATUS } from "../../utils/constants.js";
 
 const courseSchema = new mongoose.Schema(
   {
-    // ============================================================
+    // ----------------------------------------------------------
     // BASIC INFORMATION
-    // ============================================================
-
+    // ----------------------------------------------------------
     title: {
       type: String,
       required: [true, "Course title is required"],
       trim: true,
-      maxlength: [100, "Title cannot exceed 100 characters"],
+      minlength: 5,
+      maxlength: 100,
     },
 
     slug: {
       type: String,
-      unique: true,
+      trim: true,
       index: true,
     },
 
     subtitle: {
       type: String,
       trim: true,
-      maxlength: [200, "Subtitle cannot exceed 200 characters"],
+      maxlength: 200,
       default: null,
     },
 
     shortDescription: {
       type: String,
       trim: true,
-      maxlength: [200, "Short description cannot exceed 200 characters"],
+      maxlength: 200,
       default: null,
     },
 
@@ -39,23 +40,19 @@ const courseSchema = new mongoose.Schema(
       type: String,
       required: [true, "Course description is required"],
       trim: true,
-      maxlength: [5000, "Description cannot exceed 5000 characters"],
+      minlength: 20,
+      maxlength: 5000,
     },
 
-    // ============================================================
-    // INSTRUCTOR
-    // ============================================================
-
+    // ----------------------------------------------------------
+    // OWNERSHIP AND CLASSIFICATION
+    // ----------------------------------------------------------
     instructor: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
       required: true,
       index: true,
     },
-
-    // ============================================================
-    // CATEGORY
-    // ============================================================
 
     category: {
       type: mongoose.Schema.Types.ObjectId,
@@ -64,60 +61,37 @@ const courseSchema = new mongoose.Schema(
       index: true,
     },
 
-    // ============================================================
-    // TAGS
-    // ============================================================
+    tags: {
+      type: [String],
+      default: [],
+    },
 
-    tags: [
-      {
-        type: String,
-        trim: true,
-      },
-    ],
-
-    // ============================================================
-    // TECHNOLOGIES / TOOLS
-    // ============================================================
-
-    technologies: [
-      {
-        type: String,
-        trim: true,
-      },
-    ],
-
-    // ============================================================
-    // MEDIA
-    // ============================================================
+    technologies: {
+      type: [String],
+      default: [],
+    },
 
     thumbnail: {
-  type: mongoose.Schema.Types.ObjectId,
-  ref: "CourseThumbnail",
-  default: null,
-  index: true,
-},
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "CourseThumbnail",
+      default: null,
+    },
 
     previewVideo: {
       public_id: {
         type: String,
         default: null,
       },
-
       url: {
         type: String,
         default: null,
       },
-
       duration: {
         type: Number,
-        default: 0,
         min: 0,
+        default: 0,
       },
     },
-
-    // ============================================================
-    // LEVEL / LANGUAGE
-    // ============================================================
 
     level: {
       type: String,
@@ -131,10 +105,9 @@ const courseSchema = new mongoose.Schema(
       default: "English",
     },
 
-    // ============================================================
-    // COURSE STATUS
-    // ============================================================
-
+    // ----------------------------------------------------------
+    // COURSE STATUS AND APPROVAL
+    // ----------------------------------------------------------
     status: {
       type: String,
       enum: Object.values(COURSE_STATUS),
@@ -142,14 +115,43 @@ const courseSchema = new mongoose.Schema(
       index: true,
     },
 
-    // ============================================================
-    // PRICING
-    // ============================================================
+    approvedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      default: null,
+    },
 
+    approvedAt: {
+      type: Date,
+      default: null,
+    },
+
+    rejectionReason: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+
+    publishedAt: {
+      type: Date,
+      default: null,
+    },
+
+    isFeatured: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+
+    // ----------------------------------------------------------
+    // PRICING
+    // All prices are stored in NGN (naira).
+    // Paystack conversion to kobo happens in the payment service.
+    // ----------------------------------------------------------
     price: {
       type: Number,
-      default: 0,
       min: 0,
+      default: 0,
     },
 
     isFree: {
@@ -159,8 +161,8 @@ const courseSchema = new mongoose.Schema(
 
     discountPrice: {
       type: Number,
-      default: null,
       min: 0,
+      default: null,
     },
 
     discountExpiry: {
@@ -168,26 +170,18 @@ const courseSchema = new mongoose.Schema(
       default: null,
     },
 
-    // ============================================================
-    // INSTALLMENT PAYMENT
-    // ============================================================
-
+    // Installment amount is NOT stored.
+    // It is calculated at checkout from the effective course price.
     installments: {
       enabled: {
         type: Boolean,
         default: false,
       },
 
-      amount: {
-        type: Number,
-        default: 0,
-        min: 0,
-      },
-
       count: {
         type: Number,
-        default: 0,
         min: 0,
+        default: 0,
       },
 
       interval: {
@@ -197,91 +191,80 @@ const courseSchema = new mongoose.Schema(
       },
     },
 
-    // ============================================================
-    // REQUIREMENTS
-    // ============================================================
+    // ----------------------------------------------------------
+    // LEARNING INFORMATION
+    // ----------------------------------------------------------
+    prerequisites: {
+      type: [String],
+      default: [],
+    },
 
-    prerequisites: [
-      {
-        type: String,
-        trim: true,
-      },
-    ],
+    learningOutcomes: {
+      type: [String],
+      default: [],
+    },
 
-    // ============================================================
-    // LEARNING OUTCOMES
-    // ============================================================
-
-    learningOutcomes: [
-      {
-        type: String,
-        trim: true,
-      },
-    ],
-
-    // ============================================================
-    // COURSE STATS
-    // ============================================================
-
+    // ----------------------------------------------------------
+    // COURSE STATISTICS
+    // ----------------------------------------------------------
     totalModules: {
       type: Number,
-      default: 0,
       min: 0,
+      default: 0,
     },
 
     totalLessons: {
       type: Number,
-      default: 0,
       min: 0,
+      default: 0,
     },
 
     totalProjects: {
       type: Number,
-      default: 0,
       min: 0,
+      default: 0,
     },
 
     totalAssignments: {
       type: Number,
-      default: 0,
       min: 0,
+      default: 0,
     },
 
     totalDuration: {
       type: Number,
-      default: 0,
       min: 0,
+      default: 0,
     },
 
     totalStudents: {
       type: Number,
-      default: 0,
       min: 0,
+      default: 0,
     },
 
     totalReviews: {
       type: Number,
-      default: 0,
       min: 0,
+      default: 0,
     },
 
     averageRating: {
       type: Number,
-      default: 0,
       min: 0,
       max: 5,
+      default: 0,
     },
 
     totalRevenue: {
       type: Number,
-      default: 0,
       min: 0,
+      default: 0,
     },
 
-    // ============================================================
+    // ----------------------------------------------------------
     // COURSE SETTINGS
-    // ============================================================
-
+    // ----------------------------------------------------------
     settings: {
       enrollmentType: {
         type: String,
@@ -310,10 +293,9 @@ const courseSchema = new mongoose.Schema(
       },
     },
 
-    // ============================================================
+    // ----------------------------------------------------------
     // LIVE CLASSES
-    // ============================================================
-
+    // ----------------------------------------------------------
     liveClasses: {
       enabled: {
         type: Boolean,
@@ -334,90 +316,127 @@ const courseSchema = new mongoose.Schema(
 
       duration: {
         type: Number,
-        default: 60,
         min: 15,
+        default: 60,
       },
 
       platform: {
         type: String,
-        enum: ["devad-live", "google-meet", "zoom", "microsoft-teams", "other"],
+        enum: [
+          "devad-live",
+          "google-meet",
+          "zoom",
+          "microsoft-teams",
+          "other",
+        ],
         default: "devad-live",
       },
 
       description: {
         type: String,
-        trim: true,
         maxlength: 500,
         default: null,
       },
     },
-
-    // ============================================================
-    // FEATURED
-    // ============================================================
-
-    isFeatured: {
-      type: Boolean,
-      default: false,
-    },
-
-    // ============================================================
-    // APPROVAL
-    // ============================================================
-
-    approvedBy: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: "User",
-      default: null,
-    },
-
-    approvedAt: {
-      type: Date,
-      default: null,
-    },
-
-    rejectionReason: {
-      type: String,
-      default: null,
-    },
-
-    // ============================================================
-    // PUBLISHED
-    // ============================================================
-
-    publishedAt: {
-      type: Date,
-      default: null,
-    },
   },
-
   {
     timestamps: true,
-
-    toJSON: {
-      virtuals: true,
-    },
-
-    toObject: {
-      virtuals: true,
-    },
+    toJSON: { virtuals: true },
+    toObject: { virtuals: true },
   }
 );
 
-// ============================================================
-// AUTO SLUG
-// ============================================================
+// ------------------------------------------------------------
+// MODEL-LEVEL PRICING VALIDATION
+// ------------------------------------------------------------
+courseSchema.pre("validate", function () {
+  const installmentEnabled = this.installments?.enabled === true;
+  const installmentCount = Number(this.installments?.count ?? 0);
 
+  if (this.isFree) {
+    if (Number(this.price) !== 0) {
+      this.invalidate(
+        "price",
+        "A free course must have a price of zero."
+      );
+    }
+
+    if (this.discountPrice != null) {
+      this.invalidate(
+        "discountPrice",
+        "A free course cannot have a discount price."
+      );
+    }
+
+    if (this.discountExpiry != null) {
+      this.invalidate(
+        "discountExpiry",
+        "A free course cannot have a discount expiry."
+      );
+    }
+
+    if (installmentEnabled || installmentCount !== 0) {
+      this.invalidate(
+        "installments",
+        "A free course cannot have an installment plan."
+      );
+    }
+
+    return;
+  }
+
+  if (!Number.isFinite(Number(this.price)) || Number(this.price) <= 0) {
+    this.invalidate(
+      "price",
+      "A paid course must have a price greater than zero."
+    );
+  }
+
+  if (this.discountPrice != null) {
+    if (
+      !Number.isFinite(Number(this.discountPrice)) ||
+      Number(this.discountPrice) <= 0 ||
+      Number(this.discountPrice) >= Number(this.price)
+    ) {
+      this.invalidate(
+        "discountPrice",
+        "Discount price must be greater than zero and less than the original price."
+      );
+    }
+  } else if (this.discountExpiry != null) {
+    this.invalidate(
+      "discountExpiry",
+      "A discount expiry cannot be set without a discount price."
+    );
+  }
+
+  if (installmentEnabled) {
+    if (!Number.isInteger(installmentCount) || installmentCount < 2) {
+      this.invalidate(
+        "installments.count",
+        "An installment plan must have at least two payments."
+      );
+    }
+  } else if (installmentCount !== 0) {
+    this.invalidate(
+      "installments.count",
+      "Installment count must be zero when installments are disabled."
+    );
+  }
+});
+
+// ------------------------------------------------------------
+// SLUG GENERATION
+// ------------------------------------------------------------
 courseSchema.pre("save", function () {
   if (this.isModified("title")) {
     this.slug = createSlug(this.title);
   }
 });
 
-// ============================================================
+// ------------------------------------------------------------
 // INDEXES
-// ============================================================
-
+// ------------------------------------------------------------
 courseSchema.index({ slug: 1 });
 courseSchema.index({ instructor: 1 });
 courseSchema.index({ category: 1 });
