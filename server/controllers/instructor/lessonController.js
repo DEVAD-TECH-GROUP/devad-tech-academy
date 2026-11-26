@@ -20,11 +20,19 @@ import { RESOURCE_TYPES } from "../../utils/constants.js";
 // HELPERS
 // ============================================================
 
+
 const isValidObjectId = (id) =>
   mongoose.Types.ObjectId.isValid(id);
 
+
+// CloudinaryStorage exposes filename as the public_id.
+const getUploadedPublicId = (file) =>
+  file?.public_id || file?.filename || null;
+
+
 const getUploadedFileUrl = (file) =>
   file?.path || file?.secure_url || file?.url || null;
+
 
 const getFileFormat = (file) => {
   if (file?.format) {
@@ -37,6 +45,7 @@ const getFileFormat = (file) => {
     ? filename.split(".").pop().toLowerCase()
     : null;
 };
+
 
 const inferResourceType = (filename) => {
   const extension = filename
@@ -447,6 +456,7 @@ export const deleteLesson = asyncHandler(async (req, res) => {
 // UPLOAD VIDEO
 // ============================================================
 
+
 export const uploadVideo = asyncHandler(async (req, res) => {
   const { id } = req.params;
 
@@ -473,13 +483,26 @@ export const uploadVideo = asyncHandler(async (req, res) => {
     return sendResponse(res, 404, "Course not found");
   }
 
+  const publicId = getUploadedPublicId(req.file);
   const videoUrl = getUploadedFileUrl(req.file);
+  const format = getFileFormat(req.file);
 
-  if (!req.file.public_id || !videoUrl) {
+  if (!publicId || !videoUrl || !format) {
     return sendResponse(
       res,
       500,
-      "Video upload completed without valid Cloudinary metadata"
+      "Cloudinary did not return complete video metadata"
+    );
+  }
+
+  if (
+    req.file.resource_type &&
+    req.file.resource_type !== "video"
+  ) {
+    return sendResponse(
+      res,
+      400,
+      "Uploaded asset is not a video"
     );
   }
 
@@ -494,8 +517,9 @@ export const uploadVideo = asyncHandler(async (req, res) => {
   }
 
   lesson.video = {
-    public_id: req.file.public_id,
+    public_id: publicId,
     url: videoUrl,
+    format,
     duration,
     thumbnail: req.body.thumbnail || null,
     deliveryType: "authenticated",
@@ -508,13 +532,24 @@ export const uploadVideo = asyncHandler(async (req, res) => {
     res,
     200,
     "Video uploaded successfully",
-    lesson
+    {
+      lesson,
+      video: {
+        public_id: publicId,
+        format,
+        duration,
+        deliveryType: "authenticated",
+        resourceType: "video",
+      },
+    }
   );
 });
+
 
 // ============================================================
 // UPLOAD RESOURCE
 // ============================================================
+
 
 export const uploadResource = asyncHandler(async (req, res) => {
   const { id } = req.params;
@@ -542,13 +577,26 @@ export const uploadResource = asyncHandler(async (req, res) => {
     return sendResponse(res, 404, "Course not found");
   }
 
+  const publicId = getUploadedPublicId(req.file);
   const fileUrl = getUploadedFileUrl(req.file);
+  const format = getFileFormat(req.file);
 
-  if (!req.file.public_id || !fileUrl) {
+  if (!publicId || !fileUrl || !format) {
     return sendResponse(
       res,
       500,
-      "Resource upload completed without valid Cloudinary metadata"
+      "Cloudinary did not return complete resource metadata"
+    );
+  }
+
+  if (
+    req.file.resource_type &&
+    req.file.resource_type !== "raw"
+  ) {
+    return sendResponse(
+      res,
+      400,
+      "Uploaded asset is not a raw resource"
     );
   }
 
@@ -585,15 +633,14 @@ export const uploadResource = asyncHandler(async (req, res) => {
     type: resourceType,
 
     file: {
-      public_id: req.file.public_id,
+      public_id: publicId,
       url: fileUrl,
       size: req.file.size || req.file.bytes || 0,
-      format: getFileFormat(req.file),
+      format,
       deliveryType: "authenticated",
       resourceType: "raw",
     },
 
-    // Students must still pass enrollment and stage checks.
     isPublic: false,
   });
 

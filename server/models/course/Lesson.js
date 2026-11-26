@@ -83,6 +83,10 @@ const lessonSchema = new mongoose.Schema(
         type: String,
         enum: ["upload", "private", "authenticated"],
       },
+      format: {
+        type: String,
+        default: null,
+      },
 
       // Cloudinary resource type.
       resourceType: {
