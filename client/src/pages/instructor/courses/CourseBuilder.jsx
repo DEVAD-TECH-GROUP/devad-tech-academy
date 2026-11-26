@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   BookOpen,
   ChevronDown,
   ChevronRight,
@@ -16,6 +18,8 @@ import {
   Upload,
   Video,
   X,
+  Paperclip,
+  File,
 } from "lucide-react";
 import { toast } from "react-hot-toast";
 
@@ -26,6 +30,7 @@ import {
   createModule,
   updateModule,
   deleteModule,
+  reorderModules,
 } from "../../../services/instructor/moduleService";
 
 import {
@@ -34,7 +39,10 @@ import {
   updateLesson,
   deleteLesson,
   uploadVideo,
+  uploadLessonResource,
 } from "../../../services/instructor/lessonService";
+
+import { deleteResource } from "../../../services/instructor/resourceService";
 
 import Input from "../../../components/common/Input";
 import Select from "../../../components/common/Select";
@@ -51,46 +59,44 @@ const INITIAL_LESSON_FORM = {
   isFreePreview: false,
 };
 
+const INITIAL_MODULE_FORM = {
+  title: "",
+  description: "",
+  order: 0,
+  accessStage: 1,
+  isPublished: false,
+};
+
 const LESSON_TYPES = [
-  {
-    value: "video",
-    label: "Video",
-  },
-  {
-    value: "text",
-    label: "Text / Article",
-  },
-  {
-    value: "quiz",
-    label: "Quiz",
-  },
-  {
-    value: "assignment",
-    label: "Assignment",
-  },
-  {
-    value: "live",
-    label: "Live Class",
-  },
+  { value: "video", label: "Video" },
+  { value: "text", label: "Text / Article" },
+  { value: "quiz", label: "Quiz" },
+  { value: "assignment", label: "Assignment" },
+  { value: "live", label: "Live Class" },
+];
+
+const RESOURCE_TYPES = [
+  { value: "pdf", label: "PDF" },
+  { value: "slides", label: "Slides" },
+  { value: "ebook", label: "E-book" },
+  { value: "dataset", label: "Dataset" },
+  { value: "template", label: "Template" },
+  { value: "code", label: "Code / Source Files" },
+  { value: "other", label: "Other" },
 ];
 
 const getLessonIcon = (type) => {
   switch (type) {
     case "video":
       return PlayCircle;
-
     case "text":
       return FileText;
-
     case "quiz":
       return HelpCircle;
-
     case "assignment":
       return BookOpen;
-
     case "live":
       return Video;
-
     default:
       return FileText;
   }
@@ -99,12 +105,13 @@ const getLessonIcon = (type) => {
 const getLessonDuration = (lesson) => {
   const duration = Number(lesson?.video?.duration ?? lesson?.duration ?? 0);
 
-  if (!Number.isFinite(duration) || duration < 0) {
-    return 0;
-  }
-
-  return duration;
+  return Number.isFinite(duration) && duration >= 0 ? duration : 0;
 };
+
+const getResponseData = (response) => response?.data?.data ?? response?.data;
+
+const getErrorMessage = (error, fallback) =>
+  error?.response?.data?.message || error?.message || fallback;
 
 export default function CourseBuilder() {
   const { id } = useParams();
@@ -116,78 +123,97 @@ export default function CourseBuilder() {
 
   const [loading, setLoading] = useState(true);
   const [loadingLessons, setLoadingLessons] = useState({});
-
   const [expanded, setExpanded] = useState(null);
 
-  /* Module */
+  /* MODULE STATE */
+
   const [addingModule, setAddingModule] = useState(false);
   const [moduleTitle, setModuleTitle] = useState("");
   const [savingModule, setSavingModule] = useState(false);
-  const [editingModule, setEditingModule] = useState(null);
-  const [moduleForm, setModuleForm] = useState({
-    title: "",
-    description: "",
-    order: 1,
-    isPublished: false,
-  });
-  const [savingModuleEdit, setSavingModuleEdit] = useState(false);
-  const [deletingModule, setDeletingModule] = useState(null);
 
-  /* Lesson */
+  const [editingModule, setEditingModule] = useState(null);
+  const [moduleForm, setModuleForm] = useState(INITIAL_MODULE_FORM);
+  const [savingModuleEdit, setSavingModuleEdit] = useState(false);
+
+  const [deletingModule, setDeletingModule] = useState(null);
+  const [reorderingModules, setReorderingModules] = useState(false);
+
+  /* LESSON STATE */
+
   const [addingLesson, setAddingLesson] = useState(null);
   const [editingLesson, setEditingLesson] = useState(null);
   const [deletingLesson, setDeletingLesson] = useState(null);
 
   const [lessonForm, setLessonForm] = useState(INITIAL_LESSON_FORM);
-
   const [savingLesson, setSavingLesson] = useState(false);
 
-  /* Video */
+  /* VIDEO STATE */
+
   const [uploadingVideo, setUploadingVideo] = useState(null);
   const [selectedVideo, setSelectedVideo] = useState(null);
 
+  /* RESOURCE STATE */
+
+  const [selectedResource, setSelectedResource] = useState(null);
+  const [resourceName, setResourceName] = useState("");
+  const [resourceDescription, setResourceDescription] = useState("");
+  const [resourceType, setResourceType] = useState("");
+  const [uploadingResource, setUploadingResource] = useState(false);
+  const [deletingResource, setDeletingResource] = useState(null);
+
   /* -----------------------------------------------------------
-     LOAD COURSE
+     COURSE ACCESS-STAGE OPTIONS
   ----------------------------------------------------------- */
 
-  useEffect(() => {
-    let mounted = true;
+  const accessStageOptions = useMemo(() => {
+    const installments = course?.installments;
 
-    const loadCourse = async () => {
-      try {
-        setLoading(true);
-
-        const [courseResponse, modulesResponse] = await Promise.all([
-          getCourse(id),
-          getModules(id),
-        ]);
-
-        if (!mounted) return;
-
-        setCourse(courseResponse?.data?.data || null);
-        setModules(modulesResponse?.data?.data || []);
-      } catch (error) {
-        console.error("COURSE BUILDER LOAD ERROR:", error);
-
-        if (mounted) {
-          toast.error(
-            error?.response?.data?.message || "Failed to load course",
-          );
-        }
-      } finally {
-        if (mounted) {
-          setLoading(false);
-        }
-      }
-    };
-
-    if (id) {
-      loadCourse();
+    if (
+      course?.isFree ||
+      !installments?.enabled ||
+      Number(installments?.count) < 2
+    ) {
+      return [{ value: 1, label: "Stage 1" }];
     }
 
-    return () => {
-      mounted = false;
-    };
+    return Array.from({ length: Number(installments.count) }, (_, index) => ({
+      value: index + 1,
+      label: `Stage ${index + 1}`,
+    }));
+  }, [course]);
+
+  /* -----------------------------------------------------------
+     LOAD COURSE AND MODULES
+  ----------------------------------------------------------- */
+
+  const loadCourseBuilder = async () => {
+    try {
+      setLoading(true);
+
+      const [courseResponse, modulesResponse] = await Promise.all([
+        getCourse(id),
+        getModules(id),
+      ]);
+
+      const courseData = getResponseData(courseResponse);
+      const moduleData = getResponseData(modulesResponse);
+
+      setCourse(courseData?.course || courseData || null);
+      setModules(Array.isArray(moduleData) ? moduleData : []);
+    } catch (error) {
+      console.error("COURSE BUILDER LOAD ERROR:", error);
+      toast.error(getErrorMessage(error, "Failed to load course"));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (id) {
+      loadCourseBuilder();
+    }
+    // loadCourseBuilder is intentionally tied to the course ID.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
   /* -----------------------------------------------------------
@@ -197,7 +223,7 @@ export default function CourseBuilder() {
   const loadLessons = async (moduleId, force = false) => {
     if (!moduleId) return;
 
-    if (!force && lessons[moduleId]) {
+    if (!force && Object.prototype.hasOwnProperty.call(lessons, moduleId)) {
       return;
     }
 
@@ -208,15 +234,15 @@ export default function CourseBuilder() {
       }));
 
       const response = await getLessons(moduleId);
+      const data = getResponseData(response);
 
       setLessons((current) => ({
         ...current,
-        [moduleId]: response?.data?.data || [],
+        [moduleId]: Array.isArray(data) ? data : [],
       }));
     } catch (error) {
       console.error("LOAD LESSONS ERROR:", error);
-
-      toast.error(error?.response?.data?.message || "Failed to load lessons");
+      toast.error(getErrorMessage(error, "Failed to load lessons"));
     } finally {
       setLoadingLessons((current) => ({
         ...current,
@@ -232,12 +258,11 @@ export default function CourseBuilder() {
     }
 
     setExpanded(moduleId);
-
     await loadLessons(moduleId);
   };
 
   /* -----------------------------------------------------------
-     MODULE
+     ADD MODULE
   ----------------------------------------------------------- */
 
   const handleAddModule = async () => {
@@ -253,16 +278,21 @@ export default function CourseBuilder() {
 
       const response = await createModule(id, {
         title,
-        order: modules.length + 1,
+        accessStage: 1,
       });
 
-      const newModule = response?.data?.data;
+      const data = getResponseData(response);
+      const newModule = data?.module || data;
 
-      if (!newModule) {
-        throw new Error("Invalid module response");
+      if (!newModule?._id) {
+        throw new Error("The server did not return the created module");
       }
 
-      setModules((current) => [...current, newModule]);
+      setModules((current) =>
+        [...current, newModule].sort(
+          (a, b) => Number(a.order || 0) - Number(b.order || 0),
+        ),
+      );
 
       setModuleTitle("");
       setAddingModule(false);
@@ -270,19 +300,24 @@ export default function CourseBuilder() {
       toast.success("Module added successfully");
     } catch (error) {
       console.error("CREATE MODULE ERROR:", error);
-
-      toast.error(error?.response?.data?.message || "Failed to add module");
+      toast.error(getErrorMessage(error, "Failed to add module"));
     } finally {
       setSavingModule(false);
     }
   };
 
+  /* -----------------------------------------------------------
+     EDIT MODULE
+  ----------------------------------------------------------- */
+
   const handleOpenEditModule = (module) => {
     setEditingModule(module);
+
     setModuleForm({
       title: module?.title || "",
       description: module?.description || "",
-      order: Number(module?.order ?? 1),
+      order: Number(module?.order ?? 0),
+      accessStage: Number(module?.accessStage || 1),
       isPublished: Boolean(module?.isPublished),
     });
   };
@@ -291,18 +326,14 @@ export default function CourseBuilder() {
     if (savingModuleEdit) return;
 
     setEditingModule(null);
-    setModuleForm({
-      title: "",
-      description: "",
-      order: 1,
-      isPublished: false,
-    });
+    setModuleForm(INITIAL_MODULE_FORM);
   };
 
   const handleUpdateModule = async () => {
     const title = moduleForm.title.trim();
     const description = moduleForm.description.trim();
     const order = Number(moduleForm.order);
+    const accessStage = Number(moduleForm.accessStage);
 
     if (!title) {
       toast.error("Module title required");
@@ -310,7 +341,12 @@ export default function CourseBuilder() {
     }
 
     if (!Number.isInteger(order) || order < 0) {
-      toast.error("Module order must be a valid non-negative number");
+      toast.error("Module order must be a non-negative integer");
+      return;
+    }
+
+    if (!Number.isInteger(accessStage) || accessStage < 1) {
+      toast.error("Select a valid access stage");
       return;
     }
 
@@ -323,17 +359,15 @@ export default function CourseBuilder() {
         title,
         description: description || null,
         order,
+        accessStage,
         isPublished: Boolean(moduleForm.isPublished),
       });
 
-      const updatedModule =
-        response?.data?.data?.module ||
-        response?.data?.data ||
-        response?.data?.module ||
-        response?.data;
+      const data = getResponseData(response);
+      const updatedModule = data?.module || data;
 
-      if (!updatedModule || !updatedModule._id) {
-        throw new Error("Invalid module update response");
+      if (!updatedModule?._id) {
+        throw new Error("The server did not return the updated module");
       }
 
       setModules((current) =>
@@ -344,39 +378,36 @@ export default function CourseBuilder() {
               : item,
           )
           .sort((a, b) => {
-            const orderDifference = Number(a.order || 0) - Number(b.order || 0);
+            const difference = Number(a.order || 0) - Number(b.order || 0);
 
-            if (orderDifference !== 0) return orderDifference;
-            return new Date(a.createdAt || 0) - new Date(b.createdAt || 0);
+            return (
+              difference ||
+              new Date(a.createdAt || 0) - new Date(b.createdAt || 0)
+            );
           }),
       );
 
       setEditingModule(null);
-      setModuleForm({
-        title: "",
-        description: "",
-        order: 1,
-        isPublished: false,
-      });
+      setModuleForm(INITIAL_MODULE_FORM);
 
       toast.success("Module updated successfully");
     } catch (error) {
       console.error("UPDATE MODULE ERROR:", error);
-      toast.error(
-        error?.response?.data?.message ||
-          error?.message ||
-          "Failed to update module",
-      );
+      toast.error(getErrorMessage(error, "Failed to update module"));
     } finally {
       setSavingModuleEdit(false);
     }
   };
 
+  /* -----------------------------------------------------------
+     DELETE MODULE
+  ----------------------------------------------------------- */
+
   const handleDeleteModule = async (moduleId) => {
     const module = modules.find((item) => item._id === moduleId);
 
     const confirmed = window.confirm(
-      `Delete "${module?.title || "this module"}"? This may also delete its lessons.`,
+      `Delete "${module?.title || "this module"}"?\n\nThe backend only allows deletion when the module has no lessons and the course has no enrollments.`,
     );
 
     if (!confirmed) return;
@@ -401,10 +432,56 @@ export default function CourseBuilder() {
       toast.success("Module deleted successfully");
     } catch (error) {
       console.error("DELETE MODULE ERROR:", error);
-
-      toast.error(error?.response?.data?.message || "Failed to delete module");
+      toast.error(getErrorMessage(error, "Failed to delete module"));
     } finally {
       setDeletingModule(null);
+    }
+  };
+
+  /* -----------------------------------------------------------
+     REORDER MODULES
+  ----------------------------------------------------------- */
+
+  const handleMoveModule = async (moduleIndex, direction) => {
+    const newIndex = moduleIndex + direction;
+
+    if (newIndex < 0 || newIndex >= modules.length || reorderingModules) {
+      return;
+    }
+
+    const reordered = [...modules];
+    const [movedModule] = reordered.splice(moduleIndex, 1);
+    reordered.splice(newIndex, 0, movedModule);
+
+    try {
+      setReorderingModules(true);
+
+      const response = await reorderModules(
+        id,
+        reordered.map((module) => ({ _id: module._id })),
+      );
+
+      const data = getResponseData(response);
+
+      if (Array.isArray(data)) {
+        setModules(data);
+      } else if (Array.isArray(data?.modules)) {
+        setModules(data.modules);
+      } else {
+        setModules(
+          reordered.map((module, index) => ({
+            ...module,
+            order: index,
+          })),
+        );
+      }
+
+      toast.success("Module order updated");
+    } catch (error) {
+      console.error("REORDER MODULES ERROR:", error);
+      toast.error(getErrorMessage(error, "Failed to reorder modules"));
+    } finally {
+      setReorderingModules(false);
     }
   };
 
@@ -415,6 +492,10 @@ export default function CourseBuilder() {
   const resetLessonForm = () => {
     setLessonForm(INITIAL_LESSON_FORM);
     setSelectedVideo(null);
+    setSelectedResource(null);
+    setResourceName("");
+    setResourceDescription("");
+    setResourceType("");
   };
 
   const handleOpenAddLesson = (moduleId) => {
@@ -425,6 +506,7 @@ export default function CourseBuilder() {
 
   const handleOpenEditLesson = (moduleId, lesson) => {
     setAddingLesson(null);
+
     setEditingLesson({
       moduleId,
       lesson,
@@ -437,18 +519,21 @@ export default function CourseBuilder() {
       duration: getLessonDuration(lesson),
       content: lesson?.content || "",
       notes: lesson?.notes || "",
-      isFreePreview: !!lesson?.isFreePreview,
+      isFreePreview: Boolean(lesson?.isFreePreview),
     });
 
     setSelectedVideo(null);
+    setSelectedResource(null);
+    setResourceName("");
+    setResourceDescription("");
+    setResourceType("");
   };
 
   const handleCloseLessonModal = () => {
-    if (savingLesson) return;
+    if (savingLesson || uploadingVideo || uploadingResource) return;
 
     setAddingLesson(null);
     setEditingLesson(null);
-
     resetLessonForm();
   };
 
@@ -463,16 +548,15 @@ export default function CourseBuilder() {
     }
 
     const title = lessonForm.title.trim();
+    const duration = Number(lessonForm.duration);
 
-    if (!title) {
-      toast.error("Lesson title required");
+    if (title.length < 3) {
+      toast.error("Lesson title must contain at least 3 characters");
       return;
     }
 
-    const duration = Number(lessonForm.duration);
-
     if (!Number.isFinite(duration) || duration < 0) {
-      toast.error("Duration must be a valid number");
+      toast.error("Duration must be a valid non-negative number");
       return;
     }
 
@@ -481,27 +565,18 @@ export default function CourseBuilder() {
     try {
       setSavingLesson(true);
 
-      const response = await createLesson(addingLesson, {
+      await createLesson(addingLesson, {
         title,
-        description: lessonForm.description.trim() || undefined,
+        description: lessonForm.description.trim(),
         type: lessonForm.type,
         duration,
-        content: lessonForm.content.trim() || undefined,
-        notes: lessonForm.notes.trim() || undefined,
-        isFreePreview: lessonForm.isFreePreview,
-        order: currentLessons.length + 1,
+        content: lessonForm.content,
+        notes: lessonForm.notes,
+        isFreePreview: Boolean(lessonForm.isFreePreview),
+        order: currentLessons.length,
       });
 
-      const newLesson = response?.data?.data;
-
-      if (!newLesson) {
-        throw new Error("Invalid lesson response");
-      }
-
-      setLessons((current) => ({
-        ...current,
-        [addingLesson]: [...(current[addingLesson] || []), newLesson],
-      }));
+      await loadLessons(addingLesson, true);
 
       setModules((current) =>
         current.map((module) =>
@@ -516,11 +591,11 @@ export default function CourseBuilder() {
 
       toast.success("Lesson added successfully");
 
-      handleCloseLessonModal();
+      setAddingLesson(null);
+      resetLessonForm();
     } catch (error) {
       console.error("CREATE LESSON ERROR:", error);
-
-      toast.error(error?.response?.data?.message || "Failed to add lesson");
+      toast.error(getErrorMessage(error, "Failed to add lesson"));
     } finally {
       setSavingLesson(false);
     }
@@ -534,54 +609,41 @@ export default function CourseBuilder() {
     if (!editingLesson) return;
 
     const { moduleId, lesson } = editingLesson;
-
     const title = lessonForm.title.trim();
+    const duration = Number(lessonForm.duration);
 
-    if (!title) {
-      toast.error("Lesson title required");
+    if (title.length < 3) {
+      toast.error("Lesson title must contain at least 3 characters");
       return;
     }
 
-    const duration = Number(lessonForm.duration);
-
     if (!Number.isFinite(duration) || duration < 0) {
-      toast.error("Duration must be a valid number");
+      toast.error("Duration must be a valid non-negative number");
       return;
     }
 
     try {
       setSavingLesson(true);
 
-      const response = await updateLesson(moduleId, lesson._id, {
+      await updateLesson(moduleId, lesson._id, {
         title,
-        description: lessonForm.description.trim() || "",
+        description: lessonForm.description,
         type: lessonForm.type,
         duration,
-        content: lessonForm.content.trim() || "",
-        notes: lessonForm.notes.trim() || "",
-        isFreePreview: lessonForm.isFreePreview,
+        content: lessonForm.content,
+        notes: lessonForm.notes,
+        isFreePreview: Boolean(lessonForm.isFreePreview),
       });
 
-      const updatedLesson = response?.data?.data;
-
-      if (!updatedLesson) {
-        throw new Error("Invalid lesson update response");
-      }
-
-      setLessons((current) => ({
-        ...current,
-        [moduleId]: (current[moduleId] || []).map((item) =>
-          item._id === lesson._id ? updatedLesson : item,
-        ),
-      }));
+      await loadLessons(moduleId, true);
 
       toast.success("Lesson updated successfully");
 
-      handleCloseLessonModal();
+      setEditingLesson(null);
+      resetLessonForm();
     } catch (error) {
       console.error("UPDATE LESSON ERROR:", error);
-
-      toast.error(error?.response?.data?.message || "Failed to update lesson");
+      toast.error(getErrorMessage(error, "Failed to update lesson"));
     } finally {
       setSavingLesson(false);
     }
@@ -593,11 +655,10 @@ export default function CourseBuilder() {
 
   const handleDeleteLesson = async (moduleId, lessonId) => {
     const moduleLessons = lessons[moduleId] || [];
-
     const lesson = moduleLessons.find((item) => item._id === lessonId);
 
     const confirmed = window.confirm(
-      `Delete "${lesson?.title || "this lesson"}"?`,
+      `Delete "${lesson?.title || "this lesson"}"?\n\nThe backend may prevent deletion if the course has enrollments or this lesson has student progress.`,
     );
 
     if (!confirmed) return;
@@ -628,8 +689,7 @@ export default function CourseBuilder() {
       toast.success("Lesson deleted successfully");
     } catch (error) {
       console.error("DELETE LESSON ERROR:", error);
-
-      toast.error(error?.response?.data?.message || "Failed to delete lesson");
+      toast.error(getErrorMessage(error, "Failed to delete lesson"));
     } finally {
       setDeletingLesson(null);
     }
@@ -644,98 +704,193 @@ export default function CourseBuilder() {
 
     if (!file) return;
 
-    if (!file.type.startsWith("video/")) {
-      toast.error("Please select a video file");
+    const allowedExtensions = /\.(mp4|mov|avi|mkv)$/i;
+
+    if (!file.type.startsWith("video/") || !allowedExtensions.test(file.name)) {
+      toast.error("Choose a supported video file: MP4, MOV, AVI or MKV");
       event.target.value = "";
       return;
     }
 
     setSelectedVideo(file);
 
-    /*
-      Read video duration from the selected file.
-      This lets us send the actual duration to the backend.
-    */
     const videoElement = document.createElement("video");
+    const objectUrl = window.URL.createObjectURL(file);
 
     videoElement.preload = "metadata";
 
     videoElement.onloadedmetadata = () => {
-      window.URL.revokeObjectURL(videoElement.src);
+      window.URL.revokeObjectURL(objectUrl);
 
       const duration = Math.round(videoElement.duration / 60);
 
-      setLessonForm((current) => ({
-        ...current,
-        duration: Number.isFinite(duration) ? duration : current.duration,
-      }));
+      if (Number.isFinite(duration) && duration >= 0) {
+        setLessonForm((current) => ({
+          ...current,
+          duration,
+        }));
+      }
     };
 
     videoElement.onerror = () => {
-      window.URL.revokeObjectURL(videoElement.src);
+      window.URL.revokeObjectURL(objectUrl);
     };
 
-    videoElement.src = window.URL.createObjectURL(file);
+    videoElement.src = objectUrl;
   };
 
   /* -----------------------------------------------------------
      VIDEO UPLOAD
   ----------------------------------------------------------- */
 
-  const handleUploadVideo = async (lessonId) => {
-    if (!selectedVideo) {
-      toast.error("Select a video first");
+  const handleUploadVideo = async () => {
+    if (!selectedVideo || !editingLesson?.lesson?._id) {
+      toast.error("Save the lesson and select a video first");
       return;
     }
+
+    const lessonId = editingLesson.lesson._id;
+    const moduleId = editingLesson.moduleId;
 
     try {
       setUploadingVideo(lessonId);
 
       const formData = new FormData();
-
       formData.append("video", selectedVideo);
-
       formData.append("duration", String(lessonForm.duration || 0));
 
-      const response = await uploadVideo(lessonId, formData);
+      await uploadVideo(lessonId, formData);
 
-      const updatedLesson = response?.data?.data;
-
-      /*
-        If backend returns the updated lesson,
-        update local state immediately.
-      */
-      if (updatedLesson) {
-        setLessons((current) => {
-          const next = { ...current };
-
-          Object.keys(next).forEach((moduleId) => {
-            next[moduleId] = (next[moduleId] || []).map((lesson) =>
-              lesson._id === lessonId ? updatedLesson : lesson,
-            );
-          });
-
-          return next;
-        });
-      }
-
-      toast.success("Video uploaded successfully");
+      await loadLessons(moduleId, true);
 
       setSelectedVideo(null);
 
-      /*
-        Refresh the current module so we
-        always have the latest Cloudinary data.
-      */
-      if (editingLesson?.moduleId) {
-        await loadLessons(editingLesson.moduleId, true);
-      }
+      toast.success("Video uploaded successfully");
     } catch (error) {
       console.error("UPLOAD VIDEO ERROR:", error);
-
-      toast.error(error?.response?.data?.message || "Failed to upload video");
+      toast.error(getErrorMessage(error, "Failed to upload video"));
     } finally {
       setUploadingVideo(null);
+    }
+  };
+
+  /* -----------------------------------------------------------
+     RESOURCE SELECTION
+  ----------------------------------------------------------- */
+
+  const handleResourceSelect = (event) => {
+    const file = event.target.files?.[0];
+
+    if (!file) return;
+
+    const allowedExtensions = /\.(pdf|doc|docx|ppt|pptx|zip|tar|gz)$/i;
+
+    if (!allowedExtensions.test(file.name)) {
+      toast.error(
+        "Choose a supported resource: PDF, DOC, DOCX, PPT, PPTX or archive",
+      );
+      event.target.value = "";
+      return;
+    }
+
+    setSelectedResource(file);
+
+    if (!resourceName.trim()) {
+      setResourceName(file.name.replace(/\.[^/.]+$/, ""));
+    }
+  };
+
+  /* -----------------------------------------------------------
+     UPLOAD LESSON RESOURCE
+  ----------------------------------------------------------- */
+
+  const handleUploadResource = async () => {
+    if (!editingLesson?.lesson?._id) {
+      toast.error("Save the lesson before uploading resources");
+      return;
+    }
+
+    if (!selectedResource) {
+      toast.error("Choose a resource file first");
+      return;
+    }
+
+    const name = resourceName.trim();
+
+    if (!name) {
+      toast.error("Resource name is required");
+      return;
+    }
+
+    if (name.length > 100) {
+      toast.error("Resource name cannot exceed 100 characters");
+      return;
+    }
+
+    if (resourceDescription.trim().length > 300) {
+      toast.error("Resource description cannot exceed 300 characters");
+      return;
+    }
+
+    try {
+      setUploadingResource(true);
+
+      const formData = new FormData();
+      formData.append("resource", selectedResource);
+      formData.append("name", name);
+
+      if (resourceDescription.trim()) {
+        formData.append("description", resourceDescription.trim());
+      }
+
+      if (resourceType) {
+        formData.append("type", resourceType);
+      }
+
+      await uploadLessonResource(editingLesson.lesson._id, formData);
+
+      await loadLessons(editingLesson.moduleId, true);
+
+      setSelectedResource(null);
+      setResourceName("");
+      setResourceDescription("");
+      setResourceType("");
+
+      toast.success("Resource uploaded successfully");
+    } catch (error) {
+      console.error("UPLOAD RESOURCE ERROR:", error);
+      toast.error(getErrorMessage(error, "Failed to upload resource"));
+    } finally {
+      setUploadingResource(false);
+    }
+  };
+
+  /* -----------------------------------------------------------
+     DELETE LESSON RESOURCE
+  ----------------------------------------------------------- */
+
+  const handleDeleteResource = async (resourceId) => {
+    if (!resourceId || !editingLesson?.moduleId) return;
+
+    const confirmed = window.confirm(
+      "Delete this lesson resource? Students will no longer be able to access it.",
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setDeletingResource(resourceId);
+
+      await deleteResource(resourceId);
+
+      await loadLessons(editingLesson.moduleId, true);
+
+      toast.success("Resource deleted successfully");
+    } catch (error) {
+      console.error("DELETE RESOURCE ERROR:", error);
+      toast.error(getErrorMessage(error, "Failed to delete resource"));
+    } finally {
+      setDeletingResource(null);
     }
   };
 
@@ -783,12 +938,13 @@ export default function CourseBuilder() {
   }
 
   const currentEditingLesson = editingLesson?.lesson || null;
+  const currentEditingResources = Array.isArray(currentEditingLesson?.resources)
+    ? currentEditingLesson.resources
+    : [];
 
   return (
     <div className="space-y-5 fi">
-      {/* =====================================================
-          HEADER
-      ====================================================== */}
+      {/* HEADER */}
 
       <div className="flex items-center justify-between gap-4 flex-wrap">
         <div className="flex items-center gap-3 min-w-0">
@@ -826,9 +982,7 @@ export default function CourseBuilder() {
         </button>
       </div>
 
-      {/* =====================================================
-          COURSE CONTENT
-      ====================================================== */}
+      {/* COURSE CONTENT */}
 
       <div className="bg-surface border border-border rounded-2xl overflow-visible">
         <div className="flex items-center justify-between gap-4 p-4 border-b border-border">
@@ -844,8 +998,6 @@ export default function CourseBuilder() {
             {modules.length} {modules.length === 1 ? "module" : "modules"}
           </div>
         </div>
-
-        {/* EMPTY MODULES */}
 
         {modules.length === 0 ? (
           <div className="py-14 px-5 text-center">
@@ -872,11 +1024,8 @@ export default function CourseBuilder() {
           <div className="p-3 space-y-2">
             {modules.map((module, index) => {
               const isExpanded = expanded === module._id;
-
               const moduleLessons = lessons[module._id] || [];
-
-              const isLoadingLessons = !!loadingLessons[module._id];
-
+              const isLoadingLessons = Boolean(loadingLessons[module._id]);
               const isDeletingModule = deletingModule === module._id;
 
               return (
@@ -918,9 +1067,41 @@ export default function CourseBuilder() {
                           {Number(module.totalLessons || 0) === 1
                             ? "lesson"
                             : "lessons"}
+                          {" · "}
+                          Stage {module.accessStage || 1}
                         </span>
                       </span>
                     </button>
+
+                    {/* MODULE REORDER */}
+
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        title="Move module up"
+                        disabled={index === 0 || reorderingModules}
+                        onClick={() => handleMoveModule(index, -1)}
+                        className="w-7 h-7 inline-flex items-center justify-center rounded-lg text-muted hover:text-text hover:bg-surface disabled:opacity-30 disabled:cursor-not-allowed transition"
+                      >
+                        {reorderingModules ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        title="Move module down"
+                        disabled={
+                          index === modules.length - 1 || reorderingModules
+                        }
+                        onClick={() => handleMoveModule(index, 1)}
+                        className="w-7 h-7 inline-flex items-center justify-center rounded-lg text-muted hover:text-text hover:bg-surface disabled:opacity-30 disabled:cursor-not-allowed transition"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
 
                     <button
                       type="button"
@@ -977,12 +1158,19 @@ export default function CourseBuilder() {
                         <div className="space-y-1.5">
                           {moduleLessons.map((lesson, lessonIndex) => {
                             const LessonIcon = getLessonIcon(lesson.type);
-
                             const duration = getLessonDuration(lesson);
-
                             const isDeleting = deletingLesson === lesson._id;
 
-                            const hasVideo = !!lesson?.video?.url;
+                            const hasVideo =
+                              Boolean(lesson?.video?.uploaded) ||
+                              Boolean(lesson?.video?.public_id) ||
+                              Boolean(lesson?.video?.url);
+
+                            const resourceCount = Array.isArray(
+                              lesson.resources,
+                            )
+                              ? lesson.resources.length
+                              : 0;
 
                             return (
                               <div
@@ -1005,12 +1193,12 @@ export default function CourseBuilder() {
 
                                     {hasVideo && lesson.type === "video" && (
                                       <span className="text-[9px] text-green-400 shrink-0">
-                                        Video
+                                        Video uploaded
                                       </span>
                                     )}
                                   </div>
 
-                                  <div className="flex items-center gap-2 mt-0.5">
+                                  <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                                     <span className="text-[10px] text-muted capitalize">
                                       {lesson.type}
                                     </span>
@@ -1021,10 +1209,21 @@ export default function CourseBuilder() {
                                       {duration}m
                                     </span>
 
+                                    {resourceCount > 0 && (
+                                      <>
+                                        <span className="w-1 h-1 rounded-full bg-muted" />
+                                        <span className="text-[10px] text-muted">
+                                          {resourceCount}{" "}
+                                          {resourceCount === 1
+                                            ? "resource"
+                                            : "resources"}
+                                        </span>
+                                      </>
+                                    )}
+
                                     {lesson.isFreePreview && (
                                       <>
                                         <span className="w-1 h-1 rounded-full bg-muted" />
-
                                         <span className="text-[10px] text-orange">
                                           Free Preview
                                         </span>
@@ -1034,8 +1233,6 @@ export default function CourseBuilder() {
                                 </div>
 
                                 <div className="flex items-center gap-1 shrink-0">
-                                  {/* EDIT */}
-
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -1046,8 +1243,6 @@ export default function CourseBuilder() {
                                   >
                                     <Edit3 className="w-3.5 h-3.5" />
                                   </button>
-
-                                  {/* DELETE */}
 
                                   <button
                                     type="button"
@@ -1099,15 +1294,14 @@ export default function CourseBuilder() {
         )}
       </div>
 
-      {/* =====================================================
-          ADD MODULE
-      ====================================================== */}
+      {/* ADD MODULE MODAL */}
 
       <Modal
         isOpen={addingModule}
         onClose={() => {
           if (!savingModule) {
             setAddingModule(false);
+            setModuleTitle("");
           }
         }}
         title="Add Module"
@@ -1127,7 +1321,10 @@ export default function CourseBuilder() {
             <button
               type="button"
               disabled={savingModule}
-              onClick={() => setAddingModule(false)}
+              onClick={() => {
+                setAddingModule(false);
+                setModuleTitle("");
+              }}
               className="flex-1 inline-flex items-center justify-center gap-2 bg-surfaceHigh border border-border text-text text-sm py-2.5 rounded-xl hover:border-orange/40 disabled:opacity-50 transition"
             >
               <X className="w-4 h-4" />
@@ -1156,12 +1353,10 @@ export default function CourseBuilder() {
         </div>
       </Modal>
 
-      {/* =====================================================
-          EDIT MODULE
-      ====================================================== */}
+      {/* EDIT MODULE MODAL */}
 
       <Modal
-        isOpen={!!editingModule}
+        isOpen={Boolean(editingModule)}
         onClose={handleCloseEditModule}
         title="Edit Module"
         size="sm"
@@ -1185,6 +1380,7 @@ export default function CourseBuilder() {
             <label className="block text-xs font-medium text-text">
               Description
             </label>
+
             <textarea
               value={moduleForm.description}
               onChange={(event) =>
@@ -1195,10 +1391,11 @@ export default function CourseBuilder() {
               }
               placeholder="What will students learn in this module?"
               maxLength={500}
-              rows={4}
+              rows={3}
               disabled={savingModuleEdit}
               className="w-full resize-y rounded-xl border border-border bg-surface px-3 py-2.5 text-sm text-text placeholder:text-muted outline-none focus:border-orange/60 disabled:opacity-50"
             />
+
             <p className="text-[10px] text-muted text-right">
               {moduleForm.description.length}/500
             </p>
@@ -1219,6 +1416,37 @@ export default function CourseBuilder() {
             disabled={savingModuleEdit}
           />
 
+          {/* INSTALLMENT ACCESS STAGE */}
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-text">
+              Student Access Stage
+            </label>
+
+            <Select
+              value={String(moduleForm.accessStage)}
+              onChange={(event) =>
+                setModuleForm((current) => ({
+                  ...current,
+                  accessStage: Number(event.target.value),
+                }))
+              }
+              options={accessStageOptions.map((option) => ({
+                value: String(option.value),
+                label: option.label,
+              }))}
+              disabled={savingModuleEdit}
+            />
+
+            <p className="text-[10px] text-muted">
+              {course.isFree
+                ? "This is a free course. All modules must use Stage 1."
+                : !course.installments?.enabled
+                  ? "Installments are disabled. All modules must use Stage 1."
+                  : `This course has ${course.installments.count} installment stages. Students gain access according to their payment stage.`}
+            </p>
+          </div>
+
           <label className="flex items-center gap-3 rounded-xl border border-border bg-surfaceHigh/50 p-3 cursor-pointer">
             <input
               type="checkbox"
@@ -1232,13 +1460,14 @@ export default function CourseBuilder() {
               disabled={savingModuleEdit}
               className="h-4 w-4 accent-orange"
             />
+
             <span>
               <span className="block text-sm font-medium text-text">
                 Publish module
               </span>
               <span className="block text-[10px] text-muted mt-0.5">
                 Make this module available to students, subject to course
-                publication.
+                publication and access rules.
               </span>
             </span>
           </label>
@@ -1276,24 +1505,16 @@ export default function CourseBuilder() {
         </div>
       </Modal>
 
-      {/* =====================================================
-          ADD / EDIT LESSON
-      ====================================================== */}
-
-      {/* =====================================================
-    ADD / EDIT LESSON MODAL
-====================================================== */}
+      {/* ADD / EDIT LESSON MODAL */}
 
       <Modal
-        isOpen={!!addingLesson || !!editingLesson}
+        isOpen={Boolean(addingLesson || editingLesson)}
         onClose={handleCloseLessonModal}
         title={editingLesson ? "Edit Lesson" : "Add Lesson"}
         size="sm"
       >
-        <div className="max-h-[70vh] overflow-y-auto pr-1">
+        <div className="max-h-[75vh] overflow-y-auto pr-1">
           <div className="space-y-3">
-            {/* LESSON TITLE */}
-
             <Input
               label="Lesson Title"
               value={lessonForm.title}
@@ -1307,8 +1528,6 @@ export default function CourseBuilder() {
               required
               disabled={savingLesson}
             />
-
-            {/* LESSON TYPE + DURATION */}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Select
@@ -1359,6 +1578,7 @@ export default function CourseBuilder() {
                   }))
                 }
                 placeholder="Brief description of this lesson..."
+                maxLength={500}
                 rows={2}
                 disabled={savingLesson}
                 className="w-full bg-surfaceHigh border border-border rounded-xl px-3 py-2 text-xs text-text placeholder:text-muted outline-none focus:border-orange/50 transition resize-none"
@@ -1383,7 +1603,7 @@ export default function CourseBuilder() {
                     }))
                   }
                   placeholder="Enter lesson content..."
-                  rows={4}
+                  rows={5}
                   disabled={savingLesson}
                   className="w-full bg-surfaceHigh border border-border rounded-xl px-3 py-2 text-xs text-text placeholder:text-muted outline-none focus:border-orange/50 transition resize-y"
                 />
@@ -1434,12 +1654,13 @@ export default function CourseBuilder() {
                 </span>
 
                 <span className="block text-[10px] text-muted">
-                  Students can access this lesson before enrollment.
+                  Students can access this lesson before enrollment, subject to
+                  course preview rules.
                 </span>
               </div>
             </label>
 
-            {/* VIDEO */}
+            {/* VIDEO UPLOAD */}
 
             {lessonForm.type === "video" && (
               <div className="border border-border rounded-xl p-3 bg-surfaceHigh">
@@ -1454,22 +1675,25 @@ export default function CourseBuilder() {
                     </p>
                   </div>
 
-                  {currentEditingLesson?.video?.url && (
+                  {currentEditingLesson?.video?.public_id && (
                     <span className="text-[10px] text-green-400">Uploaded</span>
                   )}
                 </div>
 
-                {/* EXISTING VIDEO */}
-
-                {currentEditingLesson?.video?.url && (
-                  <video
-                    src={currentEditingLesson.video.url}
-                    controls
-                    className="w-full max-h-36 rounded-lg bg-black object-contain mb-2"
-                  />
+                {currentEditingLesson?.video?.public_id && (
+                  <div className="flex items-center gap-2 rounded-lg border border-border bg-surface p-2.5 mb-2">
+                    <Video className="w-4 h-4 text-green-400 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-text">
+                        Video is stored
+                      </p>
+                      <p className="text-[10px] text-muted">
+                        Secure authenticated video. Playback preview is handled
+                        separately.
+                      </p>
+                    </div>
+                  </div>
                 )}
-
-                {/* FILE SELECT */}
 
                 <label className="flex items-center gap-2.5 border border-dashed border-border hover:border-orange/40 rounded-lg px-3 py-2.5 cursor-pointer transition">
                   <Upload className="w-4 h-4 text-muted shrink-0" />
@@ -1480,26 +1704,30 @@ export default function CourseBuilder() {
                     </p>
 
                     <p className="text-[9px] text-muted">
-                      MP4, MOV, WebM or other supported format
+                      MP4, MOV, AVI or MKV
                     </p>
                   </div>
 
                   <input
                     type="file"
-                    accept="video/*"
+                    accept=".mp4,.mov,.avi,.mkv,video/mp4,video/quicktime,video/x-msvideo"
                     className="hidden"
                     onChange={handleVideoSelect}
-                    disabled={savingLesson || !!uploadingVideo}
+                    disabled={savingLesson || Boolean(uploadingVideo)}
                   />
                 </label>
 
-                {/* UPLOAD */}
+                {selectedVideo && (
+                  <p className="text-[10px] text-muted mt-2">
+                    Selected file: {selectedVideo.name}
+                  </p>
+                )}
 
                 {selectedVideo && editingLesson && (
                   <button
                     type="button"
                     disabled={uploadingVideo === currentEditingLesson?._id}
-                    onClick={() => handleUploadVideo(currentEditingLesson._id)}
+                    onClick={handleUploadVideo}
                     className="w-full mt-2 inline-flex items-center justify-center gap-2 bg-orange hover:bg-orange/90 text-white text-xs font-semibold py-2 rounded-lg disabled:opacity-50 transition"
                   >
                     {uploadingVideo === currentEditingLesson?._id ? (
@@ -1516,25 +1744,178 @@ export default function CourseBuilder() {
                   </button>
                 )}
 
-                {!editingLesson && selectedVideo && (
+                {!editingLesson && (
                   <p className="text-[10px] text-muted mt-2">
-                    Save the lesson first, then upload the video from Edit.
+                    Save the lesson first. You can then upload its video from
+                    the Edit Lesson window.
                   </p>
                 )}
               </div>
             )}
 
-            {/* ACTIONS */}
+            {/* LESSON RESOURCES */}
+
+            {editingLesson && (
+              <div className="border border-border rounded-xl p-3 bg-surfaceHigh">
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <div>
+                    <p className="text-xs font-semibold text-text">
+                      Lesson Resources
+                    </p>
+                    <p className="text-[10px] text-muted">
+                      Upload downloadable materials for this lesson.
+                    </p>
+                  </div>
+
+                  <Paperclip className="w-4 h-4 text-muted" />
+                </div>
+
+                {currentEditingResources.length > 0 ? (
+                  <div className="space-y-1.5 mb-3">
+                    {currentEditingResources.map((resource) => (
+                      <div
+                        key={resource._id}
+                        className="flex items-center gap-2 rounded-lg border border-border bg-surface p-2"
+                      >
+                        <File className="w-4 h-4 text-orange shrink-0" />
+
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-medium text-text truncate">
+                            {resource.name}
+                          </p>
+                          <p className="text-[10px] text-muted capitalize">
+                            {resource.type || "Resource"}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={deletingResource === resource._id}
+                          onClick={() => handleDeleteResource(resource._id)}
+                          title="Delete resource"
+                          className="w-7 h-7 flex items-center justify-center rounded-lg text-muted hover:text-red hover:bg-red/10 disabled:opacity-50 transition"
+                        >
+                          {deletingResource === resource._id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[10px] text-muted mb-3">
+                    No resources have been added to this lesson.
+                  </p>
+                )}
+
+                <label className="flex items-center gap-2.5 border border-dashed border-border hover:border-orange/40 rounded-lg px-3 py-2.5 cursor-pointer transition">
+                  <Upload className="w-4 h-4 text-muted shrink-0" />
+
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-text truncate">
+                      {selectedResource
+                        ? selectedResource.name
+                        : "Choose resource file"}
+                    </p>
+                    <p className="text-[9px] text-muted">
+                      PDF, DOC, DOCX, PPT, PPTX or archive
+                    </p>
+                  </div>
+
+                  <input
+                    type="file"
+                    accept=".pdf,.doc,.docx,.ppt,.pptx,.zip,.tar,.gz"
+                    className="hidden"
+                    onChange={handleResourceSelect}
+                    disabled={uploadingResource}
+                  />
+                </label>
+
+                {selectedResource && (
+                  <div className="space-y-2 mt-3">
+                    <Input
+                      label="Resource Name"
+                      value={resourceName}
+                      onChange={(event) => setResourceName(event.target.value)}
+                      maxLength={100}
+                      disabled={uploadingResource}
+                    />
+
+                    <div>
+                      <label className="block text-xs font-medium text-text mb-1.5">
+                        Description
+                      </label>
+                      <textarea
+                        value={resourceDescription}
+                        onChange={(event) =>
+                          setResourceDescription(event.target.value)
+                        }
+                        maxLength={300}
+                        rows={2}
+                        placeholder="Briefly describe this resource..."
+                        disabled={uploadingResource}
+                        className="w-full bg-surface border border-border rounded-xl px-3 py-2 text-xs text-text placeholder:text-muted outline-none focus:border-orange/50 transition resize-none"
+                      />
+                    </div>
+
+                    <Select
+                      label="Resource Type (optional)"
+                      value={resourceType}
+                      onChange={(event) => setResourceType(event.target.value)}
+                      options={[
+                        { value: "", label: "Detect automatically" },
+                        ...RESOURCE_TYPES,
+                      ]}
+                      disabled={uploadingResource}
+                    />
+
+                    <button
+                      type="button"
+                      onClick={handleUploadResource}
+                      disabled={uploadingResource}
+                      className="w-full inline-flex items-center justify-center gap-2 bg-orange hover:bg-orange/90 text-white text-xs font-semibold py-2 rounded-lg disabled:opacity-50 transition"
+                    >
+                      {uploadingResource ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          Uploading Resource...
+                        </>
+                      ) : (
+                        <>
+                          <Upload className="w-3.5 h-3.5" />
+                          Upload Resource
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!editingLesson && (
+              <div className="rounded-xl border border-dashed border-border p-3">
+                <p className="text-[10px] text-muted">
+                  Save this lesson first to attach videos and downloadable
+                  resources.
+                </p>
+              </div>
+            )}
+
+            {/* LESSON ACTIONS */}
 
             <div className="flex gap-2 pt-1 sticky bottom-0 bg-surface pb-1">
               <button
                 type="button"
-                disabled={savingLesson}
+                disabled={
+                  savingLesson || Boolean(uploadingVideo) || uploadingResource
+                }
                 onClick={handleCloseLessonModal}
                 className="flex-1 inline-flex items-center justify-center gap-1.5 bg-surfaceHigh border border-border text-text text-xs py-2.5 rounded-xl hover:border-orange/40 disabled:opacity-50 transition"
               >
                 <X className="w-3.5 h-3.5" />
-                Cancel
+                Close
               </button>
 
               <button

@@ -1,10 +1,18 @@
+
 import api from "../../api/Api";
 
+// ============================================================
+// LESSON RESOURCES
+// ============================================================
+
+// Get resources attached to a lesson
 export const getResources = (lessonId) =>
   api.get(`/instructor/resources/${lessonId}`);
 
-export const uploadResource = (payload) =>
+// Add a resource record
+export const addResource = (payload) =>
   api.post("/instructor/resources", payload);
 
-export const deleteResource = (id) =>
-  api.delete(`/instructor/resources/${id}`);
+// Delete a resource
+export const deleteResource = (resourceId) =>
+  api.delete(`/instructor/resources/${resourceId}`);
