@@ -354,6 +354,10 @@ export const checkStudentResourceAccess = async ({
     return access;
   }
 
+if (access.isPreview) {
+  return deny(403, "Preview lessons do not grant resource downloads");
+}
+
   if (!sameId(resource.course, access.course._id)) {
     return deny(
       403,
