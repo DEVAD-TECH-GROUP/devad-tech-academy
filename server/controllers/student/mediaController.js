@@ -11,14 +11,28 @@ import {
 import sendResponse from "../../utils/sendResponse.js";
 import asyncHandler from "../../middlewares/error/asyncHandler.js";
 
-
 // ============================================================
 // CONFIGURATION
 // ============================================================
 
-// Signed media URLs expire after five minutes.
+// Resource download URLs expire after five minutes.
 const MEDIA_URL_TTL_SECONDS = 5 * 60;
 
+// Formats accepted by our upload configuration.
+const ALLOWED_VIDEO_FORMATS = [
+  "mp4",
+  "mov",
+  "avi",
+  "mkv",
+];
+
+const ALLOWED_DOCUMENT_FORMATS = [
+  "pdf",
+  "doc",
+  "docx",
+  "ppt",
+  "pptx",
+];
 
 // ============================================================
 // HELPERS
@@ -27,10 +41,20 @@ const MEDIA_URL_TTL_SECONDS = 5 * 60;
 const isValidObjectId = (id) =>
   mongoose.Types.ObjectId.isValid(id);
 
-
 const getExpiryTimestamp = () =>
-  Math.floor(Date.now() / 1000) + MEDIA_URL_TTL_SECONDS;
+  Math.floor(Date.now() / 1000) +
+  MEDIA_URL_TTL_SECONDS;
 
+const normalizeFormat = (format) => {
+  if (!format || typeof format !== "string") {
+    return null;
+  }
+
+  return format
+    .trim()
+    .replace(/^\./, "")
+    .toLowerCase();
+};
 
 const getFormatFromUrl = (url) => {
   if (!url || typeof url !== "string") {
@@ -48,217 +72,476 @@ const getFormatFromUrl = (url) => {
   }
 };
 
+// ============================================================
+// VERIFY CLOUDINARY AUTHENTICATED DELIVERY URL
+// ============================================================
 
-const normalizeFormat = (format) => {
-  if (!format || typeof format !== "string") {
-    return null;
+// Do not trust database metadata alone.
+//
+// The stored URL must also have the expected Cloudinary
+// authenticated delivery structure.
+//
+// Expected video path:
+// /<cloud_name>/video/authenticated/upload/...
+//
+// Expected document path:
+// /<cloud_name>/raw/authenticated/upload/...
+//
+// This validates the stored URL structure. It does not
+// independently query Cloudinary to prove the asset exists.
+
+const isAuthenticatedCloudinaryAsset = (
+  storedUrl,
+  expectedResourceType
+) => {
+  if (
+    !storedUrl ||
+    typeof storedUrl !== "string"
+  ) {
+    return false;
   }
 
-  return format
-    .trim()
-    .replace(/^\./, "")
-    .toLowerCase();
+  try {
+    const parsedUrl = new URL(storedUrl);
+
+    if (
+      parsedUrl.protocol !== "https:" ||
+      parsedUrl.hostname !== "res.cloudinary.com"
+    ) {
+      return false;
+    }
+
+    const cloudName =
+      cloudinary.config().cloud_name;
+
+    if (!cloudName) {
+      return false;
+    }
+
+    const segments = parsedUrl.pathname
+      .split("/")
+      .filter(Boolean);
+
+    if (segments[0] !== cloudName) {
+      return false;
+    }
+
+    const resourceIndex = segments.indexOf(
+      expectedResourceType
+    );
+
+    if (resourceIndex === -1) {
+      return false;
+    }
+
+    return (
+      segments[resourceIndex + 1] === "authenticated" &&
+      segments[resourceIndex + 2] === "upload"
+    );
+  } catch {
+    return false;
+  }
 };
 
+// ============================================================
+// RESPONSE HEADERS
+// ============================================================
 
 const setPrivateResponseHeaders = (res) => {
-  res.set("Cache-Control", "private, no-store, max-age=0");
+  res.set(
+    "Cache-Control",
+    "private, no-store, max-age=0"
+  );
+
   res.set("Pragma", "no-cache");
 };
-
 
 // ============================================================
 // GET AUTHORIZED LESSON VIDEO URL
 // ============================================================
 
-export const getLessonVideo = asyncHandler(async (req, res) => {
-  const { id } = req.params;
+export const getLessonVideo = asyncHandler(
+  async (req, res) => {
+    const { id } = req.params;
 
-  if (!isValidObjectId(id)) {
-    return sendResponse(res, 400, "Invalid lesson ID");
-  }
+    // --------------------------------------------------------
+    // Validate lesson ID
+    // --------------------------------------------------------
 
-  // Verify course publication, lesson publication,
-  // enrollment, payment, and installment-stage access.
-  const access = await checkStudentLessonAccess({
-    studentId: req.user._id,
-    lessonId: id,
-  });
-
-  if (!access.allowed) {
-    return sendResponse(
-      res,
-      access.statusCode || 403,
-      access.message || "You do not have access to this video"
-    );
-  }
-
-  const lesson = access.lesson;
-  const video = lesson.video;
-
-  if (!video || !video.public_id) {
-    return sendResponse(res, 404, "Video not found");
-  }
-
-  // Do not generate signed URLs for legacy/public assets.
-  // Their actual Cloudinary delivery type must be verified.
-  if (
-    video.deliveryType !== "authenticated" ||
-    video.resourceType !== "video"
-  ) {
-    return sendResponse(
-      res,
-      409,
-      "This video is not configured for protected delivery. Please contact the course instructor."
-    );
-  }
-
-  // The Lesson schema may not yet store a format field.
-  // Prefer it when present; otherwise extract it from the
-  // existing Cloudinary URL.
-  const format = normalizeFormat(
-    video.format || getFormatFromUrl(video.url)
-  );
-
-  if (!format) {
-    return sendResponse(
-      res,
-      409,
-      "Video format is missing. The instructor must re-upload this video."
-    );
-  }
-
-  const expiresAt = getExpiryTimestamp();
-
-  // Generate a temporary signed Cloudinary URL.
-  // This requires the asset to have actually been uploaded
-  // with Cloudinary delivery type "authenticated".
-  const videoUrl = cloudinary.utils.private_download_url(
-    video.public_id,
-    format,
-    {
-      resource_type: "video",
-      type: "authenticated",
-      expires_at: expiresAt,
-      attachment: false,
+    if (!isValidObjectId(id)) {
+      return sendResponse(
+        res,
+        400,
+        "Invalid lesson ID"
+      );
     }
-  );
 
-  setPrivateResponseHeaders(res);
+    // --------------------------------------------------------
+    // Verify student lesson access
+    // --------------------------------------------------------
 
-  return sendResponse(
-    res,
-    200,
-    "Authorized video URL generated",
-    {
-      video: {
-        url: videoUrl,
+    const access = await checkStudentLessonAccess({
+      studentId: req.user._id,
+      lessonId: id,
+    });
+
+    if (!access.allowed) {
+      return sendResponse(
+        res,
+        access.statusCode || 403,
+        access.message ||
+          "You do not have access to this video"
+      );
+    }
+
+    // --------------------------------------------------------
+    // Get video
+    // --------------------------------------------------------
+
+    const lesson = access.lesson;
+    const video = lesson.video;
+
+    if (
+      !video ||
+      !video.public_id ||
+      !video.url
+    ) {
+      return sendResponse(
+        res,
+        404,
+        "Video not found"
+      );
+    }
+
+    // --------------------------------------------------------
+    // Verify stored delivery metadata
+    // --------------------------------------------------------
+
+    if (
+      video.deliveryType !== "authenticated" ||
+      video.resourceType !== "video"
+    ) {
+      return sendResponse(
+        res,
+        409,
+        "This video is not configured for protected delivery. Please contact the course instructor."
+      );
+    }
+
+    // --------------------------------------------------------
+    // Verify actual Cloudinary URL structure
+    // --------------------------------------------------------
+
+    const validCloudinaryAsset =
+      isAuthenticatedCloudinaryAsset(
+        video.url,
+        "video"
+      );
+
+    if (!validCloudinaryAsset) {
+      return sendResponse(
+        res,
+        409,
+        "The stored video does not have a valid authenticated Cloudinary delivery URL. Please contact the course instructor."
+      );
+    }
+
+    // --------------------------------------------------------
+    // Validate format
+    // --------------------------------------------------------
+
+    const format = normalizeFormat(
+      video.format || getFormatFromUrl(video.url)
+    );
+
+    if (
+      !format ||
+      !ALLOWED_VIDEO_FORMATS.includes(format)
+    ) {
+      return sendResponse(
+        res,
+        409,
+        "Video format is missing or unsupported. The instructor must re-upload this video."
+      );
+    }
+
+    // --------------------------------------------------------
+    // Validate public ID
+    // --------------------------------------------------------
+
+    if (
+      typeof video.public_id !== "string" ||
+      !video.public_id.trim()
+    ) {
+      return sendResponse(
+        res,
+        409,
+        "Video configuration is invalid"
+      );
+    }
+
+    // --------------------------------------------------------
+    // Generate signed authenticated delivery URL
+    // --------------------------------------------------------
+
+    // Authenticated video assets require a signed delivery URL.
+    //
+    // Unlike private_download_url(), cloudinary.url() generates
+    // a normal delivery URL suitable for browser video playback.
+    //
+    // IMPORTANT:
+    // sign_url:true does not provide a five-minute expiry.
+    // It signs the delivery URL but does not make it expire.
+    //
+    // Do not append transformations or modify the generated
+    // URL after signing it.
+
+    const videoUrl = cloudinary.url(
+      video.public_id,
+      {
+        resource_type: "video",
+        type: "authenticated",
+        sign_url: true,
+        secure: true,
         format,
-        duration: video.duration || 0,
-      },
-      expiresAt: new Date(expiresAt * 1000).toISOString(),
-      expiresIn: MEDIA_URL_TTL_SECONDS,
-    }
-  );
-});
+      }
+    );
 
+    if (
+      !videoUrl ||
+      typeof videoUrl !== "string"
+    ) {
+      return sendResponse(
+        res,
+        500,
+        "Unable to generate the video delivery URL"
+      );
+    }
+
+    // --------------------------------------------------------
+    // Response
+    // --------------------------------------------------------
+
+    setPrivateResponseHeaders(res);
+
+    return sendResponse(
+      res,
+      200,
+      "Authorized video URL generated",
+      {
+        video: {
+          url: videoUrl,
+          format,
+          duration: video.duration || 0,
+        },
+
+        delivery: {
+          type: "authenticated",
+          method: "signed_delivery_url",
+          expiresAt: null,
+          expiresIn: null,
+        },
+      }
+    );
+  }
+);
 
 // ============================================================
 // GET AUTHORIZED RESOURCE DOWNLOAD URL
 // ============================================================
 
-export const downloadResource = asyncHandler(async (req, res) => {
-  const { id } = req.params;
+export const downloadResource = asyncHandler(
+  async (req, res) => {
+    const { id } = req.params;
 
-  if (!isValidObjectId(id)) {
-    return sendResponse(res, 400, "Invalid resource ID");
-  }
+    // --------------------------------------------------------
+    // Validate resource ID
+    // --------------------------------------------------------
 
-  // This checks the resource's lesson, course, enrollment,
-  // installment stage, and course download permission.
-  const access = await checkStudentResourceAccess({
-    studentId: req.user._id,
-    resourceId: id,
-  });
-
-  if (!access.allowed) {
-    return sendResponse(
-      res,
-      access.statusCode || 403,
-      access.message || "You do not have permission to download this resource"
-    );
-  }
-
-  if (access.isPreview || !access.enrollment) {
-    return sendResponse(
-      res,
-      403,
-      "Enroll in this course before downloading resources"
-    );
-  }
-
-  const resource = access.resource;
-
-  if (!resource.file || !resource.file.public_id) {
-    return sendResponse(res, 404, "Resource file not found");
-  }
-
-  // Resource files are uploaded as authenticated raw assets.
-  if (
-    resource.file.deliveryType !== "authenticated" ||
-    resource.file.resourceType !== "raw"
-  ) {
-    return sendResponse(
-      res,
-      409,
-      "This resource is not configured for protected delivery. Please contact the course instructor."
-    );
-  }
-
-  const format = normalizeFormat(resource.file.format);
-
-  if (!format) {
-    return sendResponse(
-      res,
-      409,
-      "Resource format is missing. The instructor must re-upload this file."
-    );
-  }
-
-  const expiresAt = getExpiryTimestamp();
-
-  // Create a temporary signed URL for the authenticated raw asset.
-  const downloadUrl = cloudinary.utils.private_download_url(
-    resource.file.public_id,
-    format,
-    {
-      resource_type: "raw",
-      type: "authenticated",
-      expires_at: expiresAt,
-      attachment: true,
+    if (!isValidObjectId(id)) {
+      return sendResponse(
+        res,
+        400,
+        "Invalid resource ID"
+      );
     }
-  );
 
-  setPrivateResponseHeaders(res);
+    // --------------------------------------------------------
+    // Verify resource access
+    // --------------------------------------------------------
 
-  return sendResponse(
-    res,
-    200,
-    "Authorized resource download URL generated",
-    {
-      resource: {
-        id: resource._id,
-        name: resource.name,
-        description: resource.description,
-        type: resource.type,
-        size: resource.file.size,
+    const access = await checkStudentResourceAccess({
+      studentId: req.user._id,
+      resourceId: id,
+    });
+
+    if (!access.allowed) {
+      return sendResponse(
+        res,
+        access.statusCode || 403,
+        access.message ||
+          "You do not have permission to download this resource"
+      );
+    }
+
+    // --------------------------------------------------------
+    // Additional enrollment check
+    // --------------------------------------------------------
+
+    if (
+      access.isPreview ||
+      !access.enrollment
+    ) {
+      return sendResponse(
+        res,
+        403,
+        "Enroll in this course before downloading resources"
+      );
+    }
+
+    // --------------------------------------------------------
+    // Get resource file
+    // --------------------------------------------------------
+
+    const resource = access.resource;
+    const file = resource.file;
+
+    if (
+      !file ||
+      !file.public_id ||
+      !file.url
+    ) {
+      return sendResponse(
+        res,
+        404,
+        "Resource file not found"
+      );
+    }
+
+    // --------------------------------------------------------
+    // Verify delivery metadata
+    // --------------------------------------------------------
+
+    if (
+      file.deliveryType !== "authenticated" ||
+      file.resourceType !== "raw"
+    ) {
+      return sendResponse(
+        res,
+        409,
+        "This resource is not configured for protected delivery. Please contact the course instructor."
+      );
+    }
+
+    // --------------------------------------------------------
+    // Verify actual Cloudinary URL structure
+    // --------------------------------------------------------
+
+    const validCloudinaryAsset =
+      isAuthenticatedCloudinaryAsset(
+        file.url,
+        "raw"
+      );
+
+    if (!validCloudinaryAsset) {
+      return sendResponse(
+        res,
+        409,
+        "The stored resource does not have a valid authenticated Cloudinary delivery URL. Please contact the course instructor."
+      );
+    }
+
+    // --------------------------------------------------------
+    // Validate file format
+    // --------------------------------------------------------
+
+    const format = normalizeFormat(file.format);
+
+    if (
+      !format ||
+      !ALLOWED_DOCUMENT_FORMATS.includes(format)
+    ) {
+      return sendResponse(
+        res,
+        409,
+        "Resource format is missing or unsupported. The instructor must re-upload this file."
+      );
+    }
+
+    // --------------------------------------------------------
+    // Validate public ID
+    // --------------------------------------------------------
+
+    if (
+      typeof file.public_id !== "string" ||
+      !file.public_id.trim()
+    ) {
+      return sendResponse(
+        res,
+        409,
+        "Resource configuration is invalid"
+      );
+    }
+
+    // --------------------------------------------------------
+    // Generate temporary download URL
+    // --------------------------------------------------------
+
+    const expiresAt = getExpiryTimestamp();
+
+    // private_download_url() generates a time-limited signed
+    // download URL for authenticated raw assets.
+    const downloadUrl =
+      cloudinary.utils.private_download_url(
+        file.public_id,
         format,
-      },
-      download: {
-        url: downloadUrl,
-        expiresAt: new Date(expiresAt * 1000).toISOString(),
-        expiresIn: MEDIA_URL_TTL_SECONDS,
-      },
+        {
+          resource_type: "raw",
+          type: "authenticated",
+          expires_at: expiresAt,
+          attachment: true,
+        }
+      );
+
+    if (
+      !downloadUrl ||
+      typeof downloadUrl !== "string"
+    ) {
+      return sendResponse(
+        res,
+        500,
+        "Unable to generate the resource download URL"
+      );
     }
-  );
-});
+
+    // --------------------------------------------------------
+    // Response
+    // --------------------------------------------------------
+
+    setPrivateResponseHeaders(res);
+
+    return sendResponse(
+      res,
+      200,
+      "Authorized resource download URL generated",
+      {
+        resource: {
+          id: resource._id,
+          name: resource.name,
+          description: resource.description,
+          type: resource.type,
+          size: file.size,
+          format,
+        },
+
+        download: {
+          url: downloadUrl,
+          expiresAt: new Date(
+            expiresAt * 1000
+          ).toISOString(),
+          expiresIn: MEDIA_URL_TTL_SECONDS,
+        },
+      }
+    );
+  }
+);

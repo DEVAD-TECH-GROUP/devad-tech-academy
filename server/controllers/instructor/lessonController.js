@@ -5,6 +5,8 @@ import Lesson from "../../models/course/Lesson.js";
 import Module from "../../models/course/Module.js";
 import Course from "../../models/course/Course.js";
 import Resource from "../../models/course/Resource.js";
+import Enrollment from "../../models/learning/Enrollment.js";
+import Progress from "../../models/learning/Progress.js";
 
 import sendResponse from "../../utils/sendResponse.js";
 import asyncHandler from "../../middlewares/error/asyncHandler.js";
@@ -20,12 +22,10 @@ import { RESOURCE_TYPES } from "../../utils/constants.js";
 // HELPERS
 // ============================================================
 
-
 const isValidObjectId = (id) =>
   mongoose.Types.ObjectId.isValid(id);
 
 
-// CloudinaryStorage exposes filename as the public_id.
 const getUploadedPublicId = (file) =>
   file?.public_id || file?.filename || null;
 
@@ -41,9 +41,59 @@ const getFileFormat = (file) => {
 
   const filename = file?.originalname || "";
 
-  return filename.includes(".")
-    ? filename.split(".").pop().toLowerCase()
-    : null;
+  const match = filename.match(/\.([a-zA-Z0-9]+)$/);
+
+  return match ? match[1].toLowerCase() : null;
+};
+
+
+/**
+ * Verify the actual Cloudinary delivery URL.
+ *
+ * Expected URL structure:
+ * /video/authenticated/upload/...
+ * /raw/authenticated/upload/...
+ *
+ * Do not trust database metadata or req.file.resource_type
+ * as proof that an asset is protected.
+ */
+const verifyCloudinaryDelivery = (
+  fileUrl,
+  expectedResourceType
+) => {
+  if (!fileUrl || typeof fileUrl !== "string") {
+    return false;
+  }
+
+  try {
+    const parsedUrl = new URL(fileUrl);
+
+    if (
+      parsedUrl.protocol !== "https:" ||
+      !parsedUrl.hostname.endsWith("cloudinary.com")
+    ) {
+      return false;
+    }
+
+    const segments = parsedUrl.pathname
+      .split("/")
+      .filter(Boolean);
+
+    const resourceIndex = segments.indexOf(
+      expectedResourceType
+    );
+
+    if (resourceIndex === -1) {
+      return false;
+    }
+
+    return (
+      segments[resourceIndex + 1] === "authenticated" &&
+      segments[resourceIndex + 2] === "upload"
+    );
+  } catch {
+    return false;
+  }
 };
 
 
@@ -72,6 +122,67 @@ const inferResourceType = (filename) => {
   }
 };
 
+
+const getInstructorCourse = async (moduleId, instructorId) => {
+  const module = await Module.findById(moduleId);
+
+  if (!module) {
+    return {
+      error: {
+        status: 404,
+        message: "Module not found",
+      },
+    };
+  }
+
+  const course = await Course.findOne({
+    _id: module.course,
+    instructor: instructorId,
+  });
+
+  if (!course) {
+    return {
+      error: {
+        status: 404,
+        message: "Course not found",
+      },
+    };
+  }
+
+  return { module, course };
+};
+
+
+const getInstructorLesson = async (lessonId, instructorId) => {
+  const lesson = await Lesson.findById(lessonId);
+
+  if (!lesson) {
+    return {
+      error: {
+        status: 404,
+        message: "Lesson not found",
+      },
+    };
+  }
+
+  const course = await Course.findOne({
+    _id: lesson.course,
+    instructor: instructorId,
+  });
+
+  if (!course) {
+    return {
+      error: {
+        status: 404,
+        message: "Course not found",
+      },
+    };
+  }
+
+  return { lesson, course };
+};
+
+
 // ============================================================
 // GET LESSONS
 // ============================================================
@@ -83,20 +194,20 @@ export const getLessons = asyncHandler(async (req, res) => {
     return sendResponse(res, 400, "Invalid module ID");
   }
 
-  const module = await Module.findById(moduleId);
+  const result = await getInstructorCourse(
+    moduleId,
+    req.user._id
+  );
 
-  if (!module) {
-    return sendResponse(res, 404, "Module not found");
+  if (result.error) {
+    return sendResponse(
+      res,
+      result.error.status,
+      result.error.message
+    );
   }
 
-  const course = await Course.findOne({
-    _id: module.course,
-    instructor: req.user._id,
-  });
-
-  if (!course) {
-    return sendResponse(res, 404, "Course not found");
-  }
+  const { course } = result;
 
   const lessons = await Lesson.find({
     module: moduleId,
@@ -119,6 +230,7 @@ export const getLessons = asyncHandler(async (req, res) => {
   );
 });
 
+
 // ============================================================
 // GET SINGLE LESSON
 // ============================================================
@@ -137,20 +249,20 @@ export const getLesson = asyncHandler(async (req, res) => {
     );
   }
 
-  const module = await Module.findById(moduleId);
+  const result = await getInstructorCourse(
+    moduleId,
+    req.user._id
+  );
 
-  if (!module) {
-    return sendResponse(res, 404, "Module not found");
+  if (result.error) {
+    return sendResponse(
+      res,
+      result.error.status,
+      result.error.message
+    );
   }
 
-  const course = await Course.findOne({
-    _id: module.course,
-    instructor: req.user._id,
-  });
-
-  if (!course) {
-    return sendResponse(res, 404, "Course not found");
-  }
+  const { course } = result;
 
   const lesson = await Lesson.findOne({
     _id: id,
@@ -172,6 +284,7 @@ export const getLesson = asyncHandler(async (req, res) => {
     lesson
   );
 });
+
 
 // ============================================================
 // CREATE LESSON
@@ -196,20 +309,20 @@ export const createLesson = asyncHandler(async (req, res) => {
     );
   }
 
-  const module = await Module.findById(moduleId);
+  const result = await getInstructorCourse(
+    moduleId,
+    req.user._id
+  );
 
-  if (!module) {
-    return sendResponse(res, 404, "Module not found");
+  if (result.error) {
+    return sendResponse(
+      res,
+      result.error.status,
+      result.error.message
+    );
   }
 
-  const course = await Course.findOne({
-    _id: module.course,
-    instructor: req.user._id,
-  });
-
-  if (!course) {
-    return sendResponse(res, 404, "Course not found");
-  }
+  const { course } = result;
 
   const lessonCount = await Lesson.countDocuments({
     module: moduleId,
@@ -265,6 +378,7 @@ export const createLesson = asyncHandler(async (req, res) => {
   );
 });
 
+
 // ============================================================
 // UPDATE LESSON
 // ============================================================
@@ -295,20 +409,20 @@ export const updateLesson = asyncHandler(async (req, res) => {
     );
   }
 
-  const module = await Module.findById(moduleId);
+  const result = await getInstructorCourse(
+    moduleId,
+    req.user._id
+  );
 
-  if (!module) {
-    return sendResponse(res, 404, "Module not found");
+  if (result.error) {
+    return sendResponse(
+      res,
+      result.error.status,
+      result.error.message
+    );
   }
 
-  const course = await Course.findOne({
-    _id: module.course,
-    instructor: req.user._id,
-  });
-
-  if (!course) {
-    return sendResponse(res, 404, "Course not found");
-  }
+  const { course } = result;
 
   const lesson = await Lesson.findOne({
     _id: id,
@@ -328,13 +442,8 @@ export const updateLesson = asyncHandler(async (req, res) => {
   Object.assign(lesson, lessonData);
 
   if (duration !== undefined) {
-    const existingVideo =
-      lesson.video?.toObject?.() ||
-      lesson.video ||
-      {};
-
     lesson.video = {
-      ...existingVideo,
+      ...(lesson.video?.toObject?.() || lesson.video || {}),
       duration: Number(duration),
     };
   }
@@ -348,6 +457,7 @@ export const updateLesson = asyncHandler(async (req, res) => {
     lesson
   );
 });
+
 
 // ============================================================
 // DELETE LESSON
@@ -367,20 +477,20 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     );
   }
 
-  const module = await Module.findById(moduleId);
+  const result = await getInstructorCourse(
+    moduleId,
+    req.user._id
+  );
 
-  if (!module) {
-    return sendResponse(res, 404, "Module not found");
+  if (result.error) {
+    return sendResponse(
+      res,
+      result.error.status,
+      result.error.message
+    );
   }
 
-  const course = await Course.findOne({
-    _id: module.course,
-    instructor: req.user._id,
-  });
-
-  if (!course) {
-    return sendResponse(res, 404, "Course not found");
-  }
+  const { course } = result;
 
   const lesson = await Lesson.findOne({
     _id: id,
@@ -392,7 +502,28 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     return sendResponse(res, 404, "Lesson not found");
   }
 
-  // Delete resource records associated with this lesson.
+  // Preserve historical learning records.
+  const [hasEnrollment, hasProgress] = await Promise.all([
+    Enrollment.exists({
+      course: course._id,
+    }),
+
+    Progress.exists({
+      lesson: lesson._id,
+    }),
+  ]);
+
+  if (hasEnrollment || hasProgress) {
+    return sendResponse(
+      res,
+      409,
+      "This lesson cannot be deleted because students have enrollment or learning records associated with it. Unpublish the lesson instead."
+    );
+  }
+
+  // Remove resource database records associated with this lesson.
+  // Cloudinary asset cleanup should be handled separately using
+  // the stored public_id, resourceType, and deliveryType.
   await Resource.deleteMany({
     lesson: lesson._id,
   });
@@ -401,7 +532,7 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     _id: lesson._id,
   });
 
-  // Decrement module counter without allowing negative values.
+  // Keep module lesson counter accurate.
   await Module.updateOne(
     { _id: moduleId },
     [
@@ -423,7 +554,7 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     ]
   );
 
-  // Decrement course counter without allowing negative values.
+  // Keep course lesson counter accurate.
   await Course.updateOne(
     { _id: course._id },
     [
@@ -448,14 +579,14 @@ export const deleteLesson = asyncHandler(async (req, res) => {
   return sendResponse(
     res,
     200,
-    "Lesson and its resources deleted successfully"
+    "Lesson and its resource records deleted successfully"
   );
 });
+
 
 // ============================================================
 // UPLOAD VIDEO
 // ============================================================
-
 
 export const uploadVideo = asyncHandler(async (req, res) => {
   const { id } = req.params;
@@ -468,20 +599,20 @@ export const uploadVideo = asyncHandler(async (req, res) => {
     return sendResponse(res, 400, "No video uploaded");
   }
 
-  const lesson = await Lesson.findById(id);
+  const result = await getInstructorLesson(
+    id,
+    req.user._id
+  );
 
-  if (!lesson) {
-    return sendResponse(res, 404, "Lesson not found");
+  if (result.error) {
+    return sendResponse(
+      res,
+      result.error.status,
+      result.error.message
+    );
   }
 
-  const course = await Course.findOne({
-    _id: lesson.course,
-    instructor: req.user._id,
-  });
-
-  if (!course) {
-    return sendResponse(res, 404, "Course not found");
-  }
+  const { lesson } = result;
 
   const publicId = getUploadedPublicId(req.file);
   const videoUrl = getUploadedFileUrl(req.file);
@@ -495,20 +626,23 @@ export const uploadVideo = asyncHandler(async (req, res) => {
     );
   }
 
+  // Verify actual Cloudinary URL delivery configuration.
   if (
-    req.file.resource_type &&
-    req.file.resource_type !== "video"
+    !verifyCloudinaryDelivery(videoUrl, "video")
   ) {
     return sendResponse(
       res,
-      400,
-      "Uploaded asset is not a video"
+      502,
+      "Cloudinary video upload could not be verified as authenticated. The asset must not be marked as protected."
     );
   }
 
-  const duration = Number(req.body.duration || 0);
+  const duration = Number(req.body.duration ?? 0);
 
-  if (!Number.isFinite(duration) || duration < 0) {
+  if (
+    !Number.isFinite(duration) ||
+    duration < 0
+  ) {
     return sendResponse(
       res,
       400,
@@ -531,15 +665,15 @@ export const uploadVideo = asyncHandler(async (req, res) => {
   return sendResponse(
     res,
     200,
-    "Video uploaded successfully",
+    "Video uploaded and delivery configuration verified",
     {
-      lesson,
+      lessonId: lesson._id,
       video: {
-        public_id: publicId,
         format,
         duration,
         deliveryType: "authenticated",
         resourceType: "video",
+        uploaded: true,
       },
     }
   );
@@ -549,7 +683,6 @@ export const uploadVideo = asyncHandler(async (req, res) => {
 // ============================================================
 // UPLOAD RESOURCE
 // ============================================================
-
 
 export const uploadResource = asyncHandler(async (req, res) => {
   const { id } = req.params;
@@ -562,20 +695,20 @@ export const uploadResource = asyncHandler(async (req, res) => {
     return sendResponse(res, 400, "No resource uploaded");
   }
 
-  const lesson = await Lesson.findById(id);
+  const result = await getInstructorLesson(
+    id,
+    req.user._id
+  );
 
-  if (!lesson) {
-    return sendResponse(res, 404, "Lesson not found");
+  if (result.error) {
+    return sendResponse(
+      res,
+      result.error.status,
+      result.error.message
+    );
   }
 
-  const course = await Course.findOne({
-    _id: lesson.course,
-    instructor: req.user._id,
-  });
-
-  if (!course) {
-    return sendResponse(res, 404, "Course not found");
-  }
+  const { lesson, course } = result;
 
   const publicId = getUploadedPublicId(req.file);
   const fileUrl = getUploadedFileUrl(req.file);
@@ -589,14 +722,14 @@ export const uploadResource = asyncHandler(async (req, res) => {
     );
   }
 
+  // Verify actual Cloudinary URL delivery configuration.
   if (
-    req.file.resource_type &&
-    req.file.resource_type !== "raw"
+    !verifyCloudinaryDelivery(fileUrl, "raw")
   ) {
     return sendResponse(
       res,
-      400,
-      "Uploaded asset is not a raw resource"
+      502,
+      "Cloudinary resource upload could not be verified as authenticated. The asset must not be marked as protected."
     );
   }
 
@@ -606,7 +739,9 @@ export const uploadResource = asyncHandler(async (req, res) => {
     ? requestedType
     : inferResourceType(req.file.originalname);
 
-  if (!Object.values(RESOURCE_TYPES).includes(resourceType)) {
+  if (
+    !Object.values(RESOURCE_TYPES).includes(resourceType)
+  ) {
     return sendResponse(
       res,
       400,
@@ -621,6 +756,25 @@ export const uploadResource = asyncHandler(async (req, res) => {
 
   const resourceDescription =
     req.body.description?.trim() || null;
+
+  if (resourceName.length > 100) {
+    return sendResponse(
+      res,
+      400,
+      "Resource name cannot exceed 100 characters"
+    );
+  }
+
+  if (
+    resourceDescription &&
+    resourceDescription.length > 300
+  ) {
+    return sendResponse(
+      res,
+      400,
+      "Resource description cannot exceed 300 characters"
+    );
+  }
 
   const resource = await Resource.create({
     course: course._id,
@@ -644,19 +798,45 @@ export const uploadResource = asyncHandler(async (req, res) => {
     isPublic: false,
   });
 
-  await Lesson.updateOne(
-    { _id: lesson._id },
-    {
-      $addToSet: {
-        resources: resource._id,
-      },
-    }
-  );
+  try {
+    await Lesson.updateOne(
+      { _id: lesson._id },
+      {
+        $addToSet: {
+          resources: resource._id,
+        },
+      }
+    );
+  } catch (error) {
+    // Avoid leaving a resource database record unattached
+    // if the lesson reference update fails.
+    await Resource.deleteOne({
+      _id: resource._id,
+    });
+
+    throw error;
+  }
 
   return sendResponse(
     res,
     201,
-    "Resource uploaded successfully",
-    resource
+    "Resource uploaded and delivery configuration verified",
+    {
+      resource: {
+        _id: resource._id,
+        course: resource.course,
+        lesson: resource.lesson,
+        name: resource.name,
+        description: resource.description,
+        type: resource.type,
+        file: {
+          size: resource.file.size,
+          format: resource.file.format,
+          deliveryType: resource.file.deliveryType,
+          resourceType: resource.file.resourceType,
+        },
+        isPublic: resource.isPublic,
+      },
+    }
   );
 });

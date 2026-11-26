@@ -14,8 +14,16 @@ import Resource from "../models/course/Resource.js";
 const isValidObjectId = (id) =>
   mongoose.Types.ObjectId.isValid(id);
 
-const sameId = (first, second) =>
-  first?.toString() === second?.toString();
+const sameId = (first, second) => {
+  const firstId = first?._id || first;
+  const secondId = second?._id || second;
+
+  return (
+    firstId != null &&
+    secondId != null &&
+    firstId.toString() === secondId.toString()
+  );
+};
 
 const deny = (statusCode, message) => ({
   allowed: false,
@@ -31,7 +39,7 @@ const allow = (data = {}) => ({
 });
 
 // ============================================================
-// FIND MODULE ACCESS STAGE FROM ENROLLMENT SNAPSHOT
+// FIND MODULE IN ENROLLMENT CURRICULUM SNAPSHOT
 // ============================================================
 
 const getSnapshotModule = (enrollment, moduleId) => {
@@ -39,7 +47,7 @@ const getSnapshotModule = (enrollment, moduleId) => {
     enrollment?.curriculumSnapshot?.modules || [];
 
   return modules.find((item) =>
-    sameId(item.module, moduleId)
+    sameId(item?.module, moduleId)
   );
 };
 
@@ -64,7 +72,7 @@ export const checkStudentLessonAccess = async ({
   }
 
   // ----------------------------------------------------------
-  // Find lesson
+  // Find and validate lesson
   // ----------------------------------------------------------
 
   const lesson = await Lesson.findById(lessonId);
@@ -78,7 +86,7 @@ export const checkStudentLessonAccess = async ({
   }
 
   // ----------------------------------------------------------
-  // Find module
+  // Find and validate module
   // ----------------------------------------------------------
 
   const module = await Module.findById(lesson.module);
@@ -96,7 +104,7 @@ export const checkStudentLessonAccess = async ({
   }
 
   // ----------------------------------------------------------
-  // Find course
+  // Find and validate course
   // ----------------------------------------------------------
 
   const course = await Course.findById(lesson.course);
@@ -110,12 +118,12 @@ export const checkStudentLessonAccess = async ({
   }
 
   // ----------------------------------------------------------
-  // Check download permission
+  // Check course download permission
   // ----------------------------------------------------------
 
   if (
     requireDownload &&
-    course.settings?.allowDownloads === false
+    course.settings?.allowDownloads !== true
   ) {
     return deny(
       403,
@@ -128,8 +136,15 @@ export const checkStudentLessonAccess = async ({
   // ----------------------------------------------------------
 
   // A published free-preview lesson can be viewed without
-  // enrollment. This does not grant access to paid resources.
+  // enrollment. It never grants resource downloads.
   if (lesson.isFreePreview) {
+    if (requireDownload) {
+      return deny(
+        403,
+        "Preview lessons do not grant resource downloads"
+      );
+    }
+
     return allow({
       lesson,
       module,
@@ -138,6 +153,7 @@ export const checkStudentLessonAccess = async ({
       isPreview: true,
       hasFullAccess: false,
       accessStage: null,
+      unlockedStages: 0,
     });
   }
 
@@ -158,7 +174,7 @@ export const checkStudentLessonAccess = async ({
   }
 
   // ----------------------------------------------------------
-  // Check enrollment status
+  // Enrollment status
   // ----------------------------------------------------------
 
   if (
@@ -171,7 +187,7 @@ export const checkStudentLessonAccess = async ({
   }
 
   // ----------------------------------------------------------
-  // Check revoked access
+  // Revoked access
   // ----------------------------------------------------------
 
   if (enrollment.courseAccess?.accessRevoked === true) {
@@ -182,21 +198,11 @@ export const checkStudentLessonAccess = async ({
   }
 
   // ----------------------------------------------------------
-  // Check payment status
+  // Refunded enrollment
   // ----------------------------------------------------------
 
   if (
-    ["unpaid", "refunded"].includes(
-      enrollment.paymentStatus
-    )
-  ) {
-    return deny(
-      403,
-      "A valid course payment is required"
-    );
-  }
-
-  if (
+    enrollment.paymentStatus === "refunded" ||
     enrollment.refundStatus === "refunded"
   ) {
     return deny(
@@ -209,6 +215,7 @@ export const checkStudentLessonAccess = async ({
   // Free enrollment
   // ----------------------------------------------------------
 
+  // Free courses do not require a successful payment.
   if (enrollment.paymentMode === "free") {
     return allow({
       lesson,
@@ -218,17 +225,44 @@ export const checkStudentLessonAccess = async ({
       isPreview: false,
       hasFullAccess: true,
       accessStage: null,
+      unlockedStages: 0,
     });
   }
 
   // ----------------------------------------------------------
-  // Full course access
+  // Validate payment configuration
   // ----------------------------------------------------------
 
+  const paymentMode = enrollment.paymentMode;
+  const paymentStatus = enrollment.paymentStatus;
+
   if (
-    enrollment.paymentMode === "full" ||
-    enrollment.courseAccess?.hasFullAccess === true ||
-    enrollment.paymentStatus === "paid"
+    !["full", "installments"].includes(paymentMode)
+  ) {
+    return deny(
+      403,
+      "Your enrollment does not have a valid payment configuration"
+    );
+  }
+
+  if (
+    !["partially_paid", "paid"].includes(paymentStatus)
+  ) {
+    return deny(
+      403,
+      "A valid course payment is required"
+    );
+  }
+
+  // ----------------------------------------------------------
+  // Fully paid enrollment
+  // ----------------------------------------------------------
+
+  // A full-payment enrollment only receives full access after
+  // its payment status is confirmed as paid.
+  if (
+    paymentMode === "full" &&
+    paymentStatus === "paid"
   ) {
     return allow({
       lesson,
@@ -238,6 +272,24 @@ export const checkStudentLessonAccess = async ({
       isPreview: false,
       hasFullAccess: true,
       accessStage: null,
+      unlockedStages: 0,
+    });
+  }
+
+  // A completed installment plan also receives full access.
+  if (
+    paymentMode === "installments" &&
+    paymentStatus === "paid"
+  ) {
+    return allow({
+      lesson,
+      module,
+      course,
+      enrollment,
+      isPreview: false,
+      hasFullAccess: true,
+      accessStage: null,
+      unlockedStages: 0,
     });
   }
 
@@ -245,13 +297,15 @@ export const checkStudentLessonAccess = async ({
   // Installment access
   // ----------------------------------------------------------
 
-  if (enrollment.paymentMode !== "installments") {
+  if (paymentMode !== "installments") {
     return deny(
       403,
-      "Your enrollment does not have a valid payment configuration"
+      "Your course payment has not been completed"
     );
   }
 
+  // Do not trust hasFullAccess by itself for an unpaid or
+  // partially paid enrollment. Full access requires paid status.
   const unlockedStages = Number(
     enrollment.courseAccess?.unlockedStages || 0
   );
@@ -266,7 +320,12 @@ export const checkStudentLessonAccess = async ({
     );
   }
 
-  // Always use the enrollment's curriculum snapshot.
+  // ----------------------------------------------------------
+  // Use the enrollment curriculum snapshot
+  // ----------------------------------------------------------
+
+  // This preserves the student's original curriculum agreement
+  // even if the instructor later changes the live module.
   const snapshotModule = getSnapshotModule(
     enrollment,
     module._id
@@ -301,7 +360,7 @@ export const checkStudentLessonAccess = async ({
   }
 
   // ----------------------------------------------------------
-  // Access granted
+  // Installment access granted
   // ----------------------------------------------------------
 
   return allow({
@@ -354,9 +413,13 @@ export const checkStudentResourceAccess = async ({
     return access;
   }
 
-if (access.isPreview) {
-  return deny(403, "Preview lessons do not grant resource downloads");
-}
+  // Explicitly prevent preview resources from being downloaded.
+  if (access.isPreview) {
+    return deny(
+      403,
+      "Preview lessons do not grant resource downloads"
+    );
+  }
 
   if (!sameId(resource.course, access.course._id)) {
     return deny(

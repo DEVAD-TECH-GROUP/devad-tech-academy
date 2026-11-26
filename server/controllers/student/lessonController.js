@@ -21,6 +21,16 @@ import {
 
 import recordLearningActivity from "../../utils/recordLearningActivity.js";
 
+// ============================================================
+// CONSTANTS
+// ============================================================
+
+// Video lessons require at least 90% recorded watch progress
+// before the completion endpoint accepts completion.
+//
+// This is a completion safeguard, not proof of actual viewing.
+// Client-reported playback progress can still be manipulated.
+const VIDEO_COMPLETION_THRESHOLD = 90;
 
 // ============================================================
 // HELPERS
@@ -29,20 +39,37 @@ import recordLearningActivity from "../../utils/recordLearningActivity.js";
 const isValidObjectId = (id) =>
   mongoose.Types.ObjectId.isValid(id);
 
-
 const getVideoDurationInSeconds = (lesson) => {
-  const durationInMinutes = Number(lesson?.video?.duration || 0);
+  const durationInMinutes = Number(
+    lesson?.video?.duration || 0
+  );
 
-  if (!Number.isFinite(durationInMinutes) || durationInMinutes <= 0) {
+  if (
+    !Number.isFinite(durationInMinutes) ||
+    durationInMinutes <= 0
+  ) {
     return 0;
   }
 
   return Math.round(durationInMinutes * 60);
 };
 
+const sameId = (first, second) => {
+  const firstId = first?._id || first;
+  const secondId = second?._id || second;
 
-// Never expose Cloudinary URLs or public IDs to students.
-// Protected media delivery will be handled separately.
+  return (
+    firstId != null &&
+    secondId != null &&
+    firstId.toString() === secondId.toString()
+  );
+};
+
+// ============================================================
+// STUDENT RESPONSE SANITIZATION
+// ============================================================
+
+// Never expose protected Cloudinary URLs or public IDs.
 const sanitizeLesson = (lesson) => {
   const data = lesson.toObject
     ? lesson.toObject()
@@ -53,13 +80,14 @@ const sanitizeLesson = (lesson) => {
     delete data.video.public_id;
     delete data.video.deliveryType;
     delete data.video.resourceType;
+    delete data.video.thumbnail;
   }
 
   return data;
 };
 
-
-// Never expose the original resource file URL or public ID.
+// Never expose the original resource URL, public ID,
+// or Cloudinary delivery configuration.
 const sanitizeResource = (resource) => {
   const data = resource.toObject
     ? resource.toObject()
@@ -74,7 +102,6 @@ const sanitizeResource = (resource) => {
 
   return data;
 };
-
 
 // ============================================================
 // GET SINGLE LESSON
@@ -105,15 +132,23 @@ export const getLesson = asyncHandler(async (req, res) => {
   let progress = null;
   let resources = [];
 
-  // Preview lessons can be viewed without enrollment.
-  // They do not create progress or expose downloadable resources.
+  // ----------------------------------------------------------
+  // ENROLLED STUDENT PROGRESS
+  // ----------------------------------------------------------
+
+  // Preview lessons do not create enrollment progress.
   if (!access.isPreview && access.enrollment) {
     const now = new Date();
 
-    const totalDuration = getVideoDurationInSeconds(lesson);
+    const totalDuration =
+      getVideoDurationInSeconds(lesson);
 
-    // Atomic upsert prevents duplicate progress creation
-    // when a student opens the same lesson simultaneously.
+    // Atomic upsert prevents duplicate progress records
+    // when the student opens the lesson simultaneously.
+    //
+    // accessCount is incremented separately. It must not
+    // also appear in $setOnInsert because that causes
+    // conflicting MongoDB update paths.
     progress = await Progress.findOneAndUpdate(
       {
         student: req.user._id,
@@ -122,7 +157,9 @@ export const getLesson = asyncHandler(async (req, res) => {
       {
         $set: {
           lastAccessedAt: now,
+          totalDuration,
         },
+
         $setOnInsert: {
           student: req.user._id,
           course: lesson.course,
@@ -130,11 +167,10 @@ export const getLesson = asyncHandler(async (req, res) => {
           enrollment: access.enrollment._id,
           isCompleted: false,
           watchedDuration: 0,
-          totalDuration,
           watchedPercentage: 0,
           lastPosition: 0,
-          accessCount: 0,
         },
+
         $inc: {
           accessCount: 1,
         },
@@ -156,15 +192,24 @@ export const getLesson = asyncHandler(async (req, res) => {
       }
     );
 
+    // Fetch only resources belonging to this lesson and course.
     resources = await Resource.find({
       lesson: lesson._id,
       course: lesson.course,
-    }).select("-file.url -file.public_id");
+    }).select(
+      "-file.url -file.public_id -file.deliveryType -file.resourceType"
+    );
   }
+
+  // ----------------------------------------------------------
+  // SAFE RESPONSE
+  // ----------------------------------------------------------
 
   const safeLesson = sanitizeLesson(lesson);
 
-  safeLesson.resources = resources.map(sanitizeResource);
+  safeLesson.resources = resources.map(
+    sanitizeResource
+  );
 
   return sendResponse(
     res,
@@ -173,16 +218,16 @@ export const getLesson = asyncHandler(async (req, res) => {
     {
       lesson: safeLesson,
       progress,
+
       access: {
         isPreview: access.isPreview,
         hasFullAccess: access.hasFullAccess,
-        unlockedStages:
-          access.enrollment?.courseAccess?.unlockedStages || 0,
+        accessStage: access.accessStage,
+        unlockedStages: access.unlockedStages || 0,
       },
     }
   );
 });
-
 
 // ============================================================
 // COMPLETE LESSON
@@ -219,13 +264,60 @@ export const completeLesson = asyncHandler(async (req, res) => {
   const lesson = access.lesson;
   const enrollment = access.enrollment;
 
-  if (String(enrollment.course) !== String(lesson.course)) {
-    return sendResponse(res, 403, "Invalid course enrollment");
+  if (!sameId(enrollment.course, lesson.course)) {
+    return sendResponse(
+      res,
+      403,
+      "Invalid course enrollment"
+    );
+  }
+
+  // ----------------------------------------------------------
+  // CHECK VIDEO COMPLETION REQUIREMENT
+  // ----------------------------------------------------------
+
+  const totalDuration =
+    getVideoDurationInSeconds(lesson);
+
+  const hasUploadedVideo =
+    Boolean(lesson.video?.public_id);
+
+  if (hasUploadedVideo) {
+    if (totalDuration <= 0) {
+      return sendResponse(
+        res,
+        400,
+        "This video lesson has an invalid duration configuration"
+      );
+    }
+
+    const existingProgress = await Progress.findOne({
+      student: req.user._id,
+      lesson: lesson._id,
+    });
+
+    const watchedPercentage = Number(
+      existingProgress?.watchedPercentage || 0
+    );
+
+    if (
+      !Number.isFinite(watchedPercentage) ||
+      watchedPercentage < VIDEO_COMPLETION_THRESHOLD
+    ) {
+      return sendResponse(
+        res,
+        403,
+        `Watch at least ${VIDEO_COMPLETION_THRESHOLD}% of this video before completing the lesson`
+      );
+    }
   }
 
   const now = new Date();
 
-  // Ensure a progress record exists and mark it completed.
+  // ----------------------------------------------------------
+  // MARK PROGRESS COMPLETED
+  // ----------------------------------------------------------
+
   const progress = await Progress.findOneAndUpdate(
     {
       student: req.user._id,
@@ -236,8 +328,9 @@ export const completeLesson = asyncHandler(async (req, res) => {
         isCompleted: true,
         completedAt: now,
         lastAccessedAt: now,
-        totalDuration: getVideoDurationInSeconds(lesson),
+        totalDuration,
       },
+
       $setOnInsert: {
         student: req.user._id,
         course: lesson.course,
@@ -256,42 +349,63 @@ export const completeLesson = asyncHandler(async (req, res) => {
     }
   );
 
-  // Add the lesson to the enrollment only once.
-  // This prevents repeated requests from inflating counters.
-  const updatedEnrollment = await Enrollment.findOneAndUpdate(
-    {
-      _id: enrollment._id,
-      completedLessons: { $ne: lesson._id },
-    },
-    {
-      $addToSet: {
-        completedLessons: lesson._id,
+  // ----------------------------------------------------------
+  // UPDATE ENROLLMENT COMPLETION ONCE
+  // ----------------------------------------------------------
+
+  // The $ne condition ensures that repeated completion
+  // requests do not increment the counter more than once.
+  const updatedEnrollment =
+    await Enrollment.findOneAndUpdate(
+      {
+        _id: enrollment._id,
+        completedLessons: {
+          $ne: lesson._id,
+        },
       },
-      $inc: {
-        totalLessonsCompleted: 1,
+      {
+        $addToSet: {
+          completedLessons: lesson._id,
+        },
+
+        $inc: {
+          totalLessonsCompleted: 1,
+        },
+
+        $set: {
+          lastAccessedAt: now,
+          lastAccessedLesson: lesson._id,
+        },
       },
-      $set: {
-        lastAccessedAt: now,
-        lastAccessedLesson: lesson._id,
-      },
-    },
-    {
-      new: true,
-    }
-  );
+      {
+        new: true,
+      }
+    );
 
   const currentEnrollment =
     updatedEnrollment ||
     await Enrollment.findById(enrollment._id);
 
   if (!currentEnrollment) {
-    return sendResponse(res, 404, "Enrollment not found");
+    return sendResponse(
+      res,
+      404,
+      "Enrollment not found"
+    );
   }
+
+  // ----------------------------------------------------------
+  // CALCULATE COURSE PROGRESS
+  // ----------------------------------------------------------
 
   const course = await Course.findById(lesson.course);
 
   if (!course) {
-    return sendResponse(res, 404, "Course not found");
+    return sendResponse(
+      res,
+      404,
+      "Course not found"
+    );
   }
 
   const completedCount = Array.isArray(
@@ -300,11 +414,17 @@ export const completeLesson = asyncHandler(async (req, res) => {
     ? currentEnrollment.completedLessons.length
     : 0;
 
-  const totalLessons = Number(course.totalLessons || 0);
+  const totalLessons = Number(
+    course.totalLessons || 0
+  );
 
-  const courseProgress = totalLessons > 0
-    ? calculateCourseProgress(completedCount, totalLessons)
-    : 0;
+  const courseProgress =
+    totalLessons > 0
+      ? calculateCourseProgress(
+          completedCount,
+          totalLessons
+        )
+      : 0;
 
   await Enrollment.findByIdAndUpdate(
     currentEnrollment._id,
@@ -317,14 +437,15 @@ export const completeLesson = asyncHandler(async (req, res) => {
     }
   );
 
-  // ==========================================================
-  // LESSON XP + STUDENT COUNTERS
-  // ==========================================================
+  // ----------------------------------------------------------
+  // LESSON XP AND STUDENT COUNTERS
+  // ----------------------------------------------------------
 
-  // Only award XP and update counters when this lesson
-  // was newly added to the enrollment.
+  // Only award XP when the lesson was newly added
+  // to the enrollment's completedLessons array.
   if (updatedEnrollment) {
-    const lessonXP = XP_POINTS.LESSON_COMPLETE || 0;
+    const lessonXP =
+      XP_POINTS.LESSON_COMPLETE || 0;
 
     await Student.findOneAndUpdate(
       {
@@ -352,26 +473,31 @@ export const completeLesson = asyncHandler(async (req, res) => {
       });
     }
 
-    // Record this as a learning activity.
-    // The helper prevents multiple active-day increments
-    // for repeated activities on the same Lagos calendar day.
     await recordLearningActivity({
       studentId: req.user._id,
     });
   }
 
-
-  // ==========================================================
+  // ----------------------------------------------------------
   // COURSE COMPLETION
-  // ==========================================================
+  // ----------------------------------------------------------
 
-  if (totalLessons > 0 && courseProgress >= 100) {
-    // Mark completion only once.
+  let courseCompleted =
+    currentEnrollment.isCompleted === true;
+
+  if (
+    totalLessons > 0 &&
+    courseProgress >= 100 &&
+    !courseCompleted
+  ) {
+    // Mark course completion only once.
     const newlyCompletedEnrollment =
       await Enrollment.findOneAndUpdate(
         {
           _id: currentEnrollment._id,
-          isCompleted: { $ne: true },
+          isCompleted: {
+            $ne: true,
+          },
         },
         {
           $set: {
@@ -387,7 +513,10 @@ export const completeLesson = asyncHandler(async (req, res) => {
       );
 
     if (newlyCompletedEnrollment) {
-      const courseXP = XP_POINTS.COURSE_COMPLETE || 0;
+      courseCompleted = true;
+
+      const courseXP =
+        XP_POINTS.COURSE_COMPLETE || 0;
 
       await Student.findOneAndUpdate(
         {
@@ -414,13 +543,14 @@ export const completeLesson = asyncHandler(async (req, res) => {
           },
         });
       }
+    } else {
+      courseCompleted = true;
     }
   }
 
-
-  // ==========================================================
+  // ----------------------------------------------------------
   // RESPONSE
-  // ==========================================================
+  // ----------------------------------------------------------
 
   return sendResponse(
     res,
@@ -431,11 +561,10 @@ export const completeLesson = asyncHandler(async (req, res) => {
       courseProgress,
       completedLessons: completedCount,
       totalLessons,
-      courseCompleted: courseProgress >= 100,
+      courseCompleted,
     }
   );
 });
-
 
 // ============================================================
 // UPDATE LESSON WATCH PROGRESS
@@ -471,9 +600,14 @@ export const updateProgress = asyncHandler(async (req, res) => {
 
   const lesson = access.lesson;
 
+  // ----------------------------------------------------------
+  // VALIDATE REQUESTED PROGRESS
+  // ----------------------------------------------------------
+
   // Always use the duration stored in the database.
-  // Do not trust the duration supplied by the frontend.
-  const totalDuration = getVideoDurationInSeconds(lesson);
+  // Never trust a duration supplied by the frontend.
+  const totalDuration =
+    getVideoDurationInSeconds(lesson);
 
   const requestedWatchedDuration = Number(
     req.body.watchedDuration ?? 0
@@ -489,9 +623,14 @@ export const updateProgress = asyncHandler(async (req, res) => {
     requestedWatchedDuration < 0 ||
     requestedLastPosition < 0
   ) {
-    return sendResponse(res, 400, "Invalid progress values");
+    return sendResponse(
+      res,
+      400,
+      "Invalid progress values"
+    );
   }
 
+  // Bound all submitted values to the actual lesson duration.
   const watchedDuration = Math.min(
     Math.floor(requestedWatchedDuration),
     totalDuration
@@ -502,17 +641,27 @@ export const updateProgress = asyncHandler(async (req, res) => {
     totalDuration
   );
 
-  const watchedPercentage = totalDuration > 0
-    ? Math.min(
-        100,
-        Math.round(
-          (watchedDuration / totalDuration) * 100
+  const watchedPercentage =
+    totalDuration > 0
+      ? Math.min(
+          100,
+          Math.round(
+            (watchedDuration / totalDuration) * 100
+          )
         )
-      )
-    : 0;
+      : 0;
 
   const now = new Date();
 
+  // ----------------------------------------------------------
+  // SAVE PROGRESS
+  // ----------------------------------------------------------
+
+  // $max prevents a later request from reducing previously
+  // recorded watched duration or watched percentage.
+  //
+  // lastPosition is allowed to move backwards because students
+  // may legitimately seek backwards while watching.
   const progress = await Progress.findOneAndUpdate(
     {
       student: req.user._id,
@@ -520,12 +669,16 @@ export const updateProgress = asyncHandler(async (req, res) => {
     },
     {
       $set: {
-        watchedDuration,
         totalDuration,
         lastPosition,
-        watchedPercentage,
         lastAccessedAt: now,
       },
+
+      $max: {
+        watchedDuration,
+        watchedPercentage,
+      },
+
       $setOnInsert: {
         student: req.user._id,
         course: lesson.course,
@@ -541,6 +694,10 @@ export const updateProgress = asyncHandler(async (req, res) => {
       setDefaultsOnInsert: true,
     }
   );
+
+  // ----------------------------------------------------------
+  // UPDATE ENROLLMENT ACTIVITY
+  // ----------------------------------------------------------
 
   await Enrollment.findByIdAndUpdate(
     access.enrollment._id,
