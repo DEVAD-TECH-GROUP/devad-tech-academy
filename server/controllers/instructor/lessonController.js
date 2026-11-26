@@ -26,6 +26,18 @@ const isValidObjectId = (id) =>
 const getUploadedFileUrl = (file) =>
   file?.path || file?.secure_url || file?.url || null;
 
+const getFileFormat = (file) => {
+  if (file?.format) {
+    return file.format.toLowerCase();
+  }
+
+  const filename = file?.originalname || "";
+
+  return filename.includes(".")
+    ? filename.split(".").pop().toLowerCase()
+    : null;
+};
+
 const inferResourceType = (filename) => {
   const extension = filename
     ?.split(".")
@@ -220,12 +232,20 @@ export const createLesson = asyncHandler(async (req, res) => {
 
   await Module.updateOne(
     { _id: moduleId },
-    { $inc: { totalLessons: 1 } }
+    {
+      $inc: {
+        totalLessons: 1,
+      },
+    }
   );
 
   await Course.updateOne(
     { _id: course._id },
-    { $inc: { totalLessons: 1 } }
+    {
+      $inc: {
+        totalLessons: 1,
+      },
+    }
   );
 
   return sendResponse(
@@ -363,7 +383,7 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     return sendResponse(res, 404, "Lesson not found");
   }
 
-  // Remove resource database records.
+  // Delete resource records associated with this lesson.
   await Resource.deleteMany({
     lesson: lesson._id,
   });
@@ -372,7 +392,7 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     _id: lesson._id,
   });
 
-  // Decrement counters without allowing negative values.
+  // Decrement module counter without allowing negative values.
   await Module.updateOne(
     { _id: moduleId },
     [
@@ -394,6 +414,7 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     ]
   );
 
+  // Decrement course counter without allowing negative values.
   await Course.updateOne(
     { _id: course._id },
     [
@@ -473,15 +494,13 @@ export const uploadVideo = asyncHandler(async (req, res) => {
   }
 
   lesson.video = {
-  public_id: req.file.public_id,
-  url: videoUrl,
-  duration,
-  thumbnail: req.body.thumbnail || null,
-  deliveryType: "authenticated",
-  resourceType: "video",
-};
-
-
+    public_id: req.file.public_id,
+    url: videoUrl,
+    duration,
+    thumbnail: req.body.thumbnail || null,
+    deliveryType: "authenticated",
+    resourceType: "video",
+  };
 
   await lesson.save();
 
@@ -533,7 +552,6 @@ export const uploadResource = asyncHandler(async (req, res) => {
     );
   }
 
-  // Determine and validate the resource type.
   const requestedType = req.body.type;
 
   const resourceType = requestedType
@@ -556,8 +574,6 @@ export const uploadResource = asyncHandler(async (req, res) => {
   const resourceDescription =
     req.body.description?.trim() || null;
 
-  // Resources are private by default.
-  // Public delivery must not bypass course enrollment controls.
   const resource = await Resource.create({
     course: course._id,
     lesson: lesson._id,
@@ -568,15 +584,16 @@ export const uploadResource = asyncHandler(async (req, res) => {
 
     type: resourceType,
 
-   file: {
-  public_id: req.file.public_id,
-  url: fileUrl,
-  size: req.file.size || req.file.bytes || 0,
-  format: req.file.mimetype || null,
-  deliveryType: "authenticated",
-  resourceType: "raw",
-},
+    file: {
+      public_id: req.file.public_id,
+      url: fileUrl,
+      size: req.file.size || req.file.bytes || 0,
+      format: getFileFormat(req.file),
+      deliveryType: "authenticated",
+      resourceType: "raw",
+    },
 
+    // Students must still pass enrollment and stage checks.
     isPublic: false,
   });
 
