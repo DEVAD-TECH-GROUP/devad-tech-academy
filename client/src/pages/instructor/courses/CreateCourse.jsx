@@ -80,25 +80,21 @@ const STEPS = [
 // ============================================================
 
 const INITIAL_FORM = {
-  // STEP 1
   title: "",
   subtitle: "",
   shortDescription: "",
   description: "",
   thumbnail: null,
 
-  // STEP 2
   category: "",
   level: "beginner",
   language: "English",
   tags: [],
   technologies: [],
 
-  // STEP 3
   prerequisites: [],
   learningOutcomes: [],
 
-  // STEP 4
   isFree: true,
   price: 0,
   discountPrice: null,
@@ -106,12 +102,10 @@ const INITIAL_FORM = {
 
   installments: {
     enabled: false,
-    amount: 0,
     count: 0,
     interval: "monthly",
   },
 
-  // STEP 5
   settings: {
     enrollmentType: "open",
     hasCertificate: true,
@@ -141,24 +135,12 @@ export default function CreateCourse() {
 
   const [form, setForm] = useState(INITIAL_FORM);
 
-  // ==========================================================
-  // CATEGORIES
-  // ==========================================================
-
   const [categories, setCategories] = useState([]);
   const [categoriesLoading, setCategoriesLoading] = useState(true);
-
-  // ==========================================================
-  // COURSE THUMBNAILS
-  // ==========================================================
 
   const [thumbnails, setThumbnails] = useState([]);
   const [thumbnailsLoading, setThumbnailsLoading] = useState(true);
   const [thumbnailsError, setThumbnailsError] = useState(false);
-
-  // ==========================================================
-  // ARRAY INPUTS
-  // ==========================================================
 
   const [tagInput, setTagInput] = useState("");
   const [technologyInput, setTechnologyInput] = useState("");
@@ -166,7 +148,7 @@ export default function CreateCourse() {
   const [outcomeInput, setOutcomeInput] = useState("");
 
   // ==========================================================
-  // FETCH ACTIVE CATEGORIES
+  // FETCH CATEGORIES
   // ==========================================================
 
   useEffect(() => {
@@ -190,9 +172,7 @@ export default function CreateCourse() {
           error.response?.data?.message || "Failed to load course categories",
         );
       } finally {
-        if (mounted) {
-          setCategoriesLoading(false);
-        }
+        if (mounted) setCategoriesLoading(false);
       }
     };
 
@@ -204,7 +184,7 @@ export default function CreateCourse() {
   }, []);
 
   // ==========================================================
-  // FETCH ACTIVE COURSE THUMBNAILS
+  // FETCH COURSE THUMBNAILS
   // ==========================================================
 
   useEffect(() => {
@@ -230,9 +210,7 @@ export default function CreateCourse() {
           error.response?.data?.message || "Failed to load course thumbnails",
         );
       } finally {
-        if (mounted) {
-          setThumbnailsLoading(false);
-        }
+        if (mounted) setThumbnailsLoading(false);
       }
     };
 
@@ -271,9 +249,7 @@ export default function CreateCourse() {
   const addItem = (key, value, setter) => {
     const trimmed = value.trim();
 
-    if (!trimmed) {
-      return;
-    }
+    if (!trimmed) return;
 
     const exists = form[key].some(
       (item) => item.toLowerCase() === trimmed.toLowerCase(),
@@ -285,7 +261,6 @@ export default function CreateCourse() {
     }
 
     set(key, [...form[key], trimmed]);
-
     setter("");
   };
 
@@ -344,33 +319,35 @@ export default function CreateCourse() {
     }
 
     if (currentStep === 4) {
-      if (!form.isFree) {
-        const price = Number(form.price);
+      if (form.isFree) return true;
 
-        if (!Number.isFinite(price) || price <= 0) {
-          toast.error("Enter a valid course price");
-          return false;
-        }
+      const price = Number(form.price);
 
-        if (
-          form.discountPrice !== null &&
-          form.discountPrice !== "" &&
-          Number(form.discountPrice) >= price
-        ) {
-          toast.error("Discount price must be lower than the original price");
-          return false;
-        }
+      if (!Number.isFinite(price) || price <= 0) {
+        toast.error("Enter a valid course price");
+        return false;
+      }
+
+      if (form.discountPrice !== null && form.discountPrice !== "") {
+        const discountPrice = Number(form.discountPrice);
 
         if (
-          form.installments.enabled &&
-          Number(form.installments.amount) <= 0
+          !Number.isFinite(discountPrice) ||
+          discountPrice <= 0 ||
+          discountPrice >= price
         ) {
-          toast.error("Enter a valid installment amount");
+          toast.error(
+            "Discount price must be greater than zero and lower than the original price",
+          );
           return false;
         }
+      }
 
-        if (form.installments.enabled && Number(form.installments.count) <= 0) {
-          toast.error("Enter a valid installment count");
+      if (form.installments.enabled) {
+        const count = Number(form.installments.count);
+
+        if (!Number.isInteger(count) || count < 2) {
+          toast.error("Installment payments must have at least 2 payments");
           return false;
         }
       }
@@ -380,7 +357,9 @@ export default function CreateCourse() {
 
     if (currentStep === 5) {
       if (form.liveClasses.enabled) {
-        if (Number(form.liveClasses.duration) < 15) {
+        const duration = Number(form.liveClasses.duration);
+
+        if (!Number.isFinite(duration) || duration < 15) {
           toast.error("Live class duration must be at least 15 minutes");
           return false;
         }
@@ -393,28 +372,18 @@ export default function CreateCourse() {
   };
 
   // ==========================================================
-  // NEXT
+  // NAVIGATION
   // ==========================================================
 
   const handleNext = () => {
-    if (!validateStep(step)) {
-      return;
-    }
+    if (!validateStep(step)) return;
 
     setStep((prev) => Math.min(prev + 1, STEPS.length));
   };
 
-  // ==========================================================
-  // BACK
-  // ==========================================================
-
   const handleBack = () => {
     setStep((prev) => Math.max(prev - 1, 1));
   };
-
-  // ==========================================================
-  // STEP CLICK
-  // ==========================================================
 
   const handleStepClick = (targetStep) => {
     if (creating) return;
@@ -429,12 +398,14 @@ export default function CreateCourse() {
   // ==========================================================
 
   const handleCreate = async () => {
-    if (!validateStep(5)) {
-      return;
+    for (let currentStep = 1; currentStep <= 5; currentStep++) {
+      if (!validateStep(currentStep)) {
+        setStep(currentStep);
+        return;
+      }
     }
 
     const payload = {
-      // BASIC INFORMATION
       title: form.title.trim(),
 
       subtitle: form.subtitle.trim() || null,
@@ -443,10 +414,8 @@ export default function CreateCourse() {
 
       description: form.description.trim(),
 
-      // COURSE THUMBNAIL
       thumbnail: form.thumbnail || null,
 
-      // CLASSIFICATION
       category: form.category,
 
       level: form.level,
@@ -457,7 +426,6 @@ export default function CreateCourse() {
 
       technologies: form.technologies,
 
-      // LEARNING
       prerequisites: form.prerequisites,
 
       learningOutcomes: form.learningOutcomes,
@@ -475,10 +443,10 @@ export default function CreateCourse() {
       discountExpiry:
         form.isFree || !form.discountExpiry ? null : form.discountExpiry,
 
+      // INSTALLMENTS
+      // Amounts are calculated by the backend.
       installments: {
         enabled: form.isFree ? false : form.installments.enabled,
-
-        amount: form.isFree ? 0 : Number(form.installments.amount || 0),
 
         count: form.isFree ? 0 : Number(form.installments.count || 0),
 
@@ -488,26 +456,18 @@ export default function CreateCourse() {
       // SETTINGS
       settings: {
         enrollmentType: form.settings.enrollmentType,
-
         hasCertificate: form.settings.hasCertificate,
-
         hasDiscussion: form.settings.hasDiscussion,
-
         dripContent: form.settings.dripContent,
-
         allowDownloads: form.settings.allowDownloads,
       },
 
       // LIVE CLASSES
       liveClasses: {
         enabled: form.liveClasses.enabled,
-
         frequency: form.liveClasses.frequency,
-
         duration: Number(form.liveClasses.duration),
-
         platform: form.liveClasses.platform,
-
         description: form.liveClasses.description.trim() || null,
       },
     };
@@ -544,15 +504,11 @@ export default function CreateCourse() {
   const renderStepIndicator = () => {
     return (
       <div className="bg-surface border border-border rounded-2xl p-4 md:p-5">
-        {/* DESKTOP */}
         <div className="hidden md:flex items-start">
           {STEPS.map((item, index) => {
             const Icon = item.icon;
-
             const active = step === item.number;
-
             const completed = step > item.number;
-
             const accessible = item.number <= step;
 
             return (
@@ -619,12 +575,10 @@ export default function CreateCourse() {
           })}
         </div>
 
-        {/* MOBILE */}
         <div className="md:hidden">
           <div className="flex items-center gap-3">
             {STEPS.map((item) => {
               const completed = step > item.number;
-
               const active = step === item.number;
 
               return (
@@ -679,208 +633,186 @@ export default function CreateCourse() {
   // STEP HEADER
   // ==========================================================
 
-  const renderStepHeader = (title, description, Icon) => {
-    return (
-      <div className="flex items-start gap-3 pb-5 border-b border-border">
-        <div className="w-10 h-10 shrink-0 rounded-xl bg-orange/10 border border-orange/20 text-orange flex items-center justify-center">
-          <Icon size={19} />
-        </div>
-
-        <div>
-          <h2 className="dsp text-lg font-bold text-text">{title}</h2>
-
-          <p className="text-muted text-sm mt-1 leading-6">{description}</p>
-        </div>
+  const renderStepHeader = (title, description, Icon) => (
+    <div className="flex items-start gap-3 pb-5 border-b border-border">
+      <div className="w-10 h-10 shrink-0 rounded-xl bg-orange/10 border border-orange/20 text-orange flex items-center justify-center">
+        <Icon size={19} />
       </div>
-    );
-  };
+
+      <div>
+        <h2 className="dsp text-lg font-bold text-text">{title}</h2>
+        <p className="text-muted text-sm mt-1 leading-6">{description}</p>
+      </div>
+    </div>
+  );
 
   // ==========================================================
-  // STEP 1
+  // STEP 1: BASIC INFORMATION
   // ==========================================================
 
-  const renderBasicInformation = () => {
-    return (
-      <div className="space-y-5">
-        {renderStepHeader(
-          "Basic Information",
-          "Information students will see when they discover your course.",
-          FileText,
-        )}
+  const renderBasicInformation = () => (
+    <div className="space-y-5">
+      {renderStepHeader(
+        "Basic Information",
+        "Information students will see when they discover your course.",
+        FileText,
+      )}
 
-        <Input
-          label="Course Title *"
-          value={form.title}
-          onChange={(e) => set("title", e.target.value)}
-          placeholder="e.g. Complete React Development Course"
-          required
-        />
+      <Input
+        label="Course Title *"
+        value={form.title}
+        onChange={(e) => set("title", e.target.value)}
+        placeholder="e.g. Complete React Development Course"
+        required
+      />
 
-        <Input
-          label="Subtitle"
-          value={form.subtitle}
-          onChange={(e) => set("subtitle", e.target.value)}
-          placeholder="A short supporting statement for your course"
-        />
+      <Input
+        label="Subtitle"
+        value={form.subtitle}
+        onChange={(e) => set("subtitle", e.target.value)}
+        placeholder="A short supporting statement for your course"
+      />
 
-        <Input
-          label="Short Description"
-          value={form.shortDescription}
-          onChange={(e) => set("shortDescription", e.target.value)}
-          placeholder="Briefly describe what this course is about"
-        />
+      <Input
+        label="Short Description"
+        value={form.shortDescription}
+        onChange={(e) => set("shortDescription", e.target.value)}
+        placeholder="Briefly describe what this course is about"
+      />
 
-        {/* COURSE THUMBNAIL */}
+      {/* COURSE THUMBNAIL */}
 
-        <div className="space-y-3">
-          <div>
-            <h3 className="text-sm font-semibold text-text">
-              Course Thumbnail
-              <span className="text-muted font-normal ml-2">Optional</span>
-            </h3>
+      <div className="space-y-3">
+        <div>
+          <h3 className="text-sm font-semibold text-text">
+            Course Thumbnail
+            <span className="text-muted font-normal ml-2">Optional</span>
+          </h3>
 
-            <p className="text-xs text-muted mt-1">
-              Choose an image that represents your course. This image may appear
-              when students browse courses.
-            </p>
+          <p className="text-xs text-muted mt-1">
+            Choose an image that represents your course.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => set("thumbnail", null)}
+          className={`w-full sm:w-56 rounded-xl border p-3 text-left transition ${
+            !form.thumbnail
+              ? "border-orange bg-orange/10"
+              : "border-border bg-surfaceHigh hover:border-orange/40"
+          }`}
+        >
+          <div className="h-24 rounded-lg border border-dashed border-border flex items-center justify-center">
+            <div className="text-center">
+              <X size={20} className="mx-auto text-muted" />
+              <p className="text-xs text-muted mt-2">No thumbnail</p>
+            </div>
           </div>
 
-          {/* NO THUMBNAIL OPTION */}
+          <div className="flex items-center justify-between mt-3">
+            <span className="text-xs font-medium text-text">No image</span>
 
-          <button
-            type="button"
-            onClick={() => set("thumbnail", null)}
-            className={`w-full sm:w-56 rounded-xl border p-3 text-left transition ${
-              !form.thumbnail
-                ? "border-orange bg-orange/10"
-                : "border-border bg-surfaceHigh hover:border-orange/40"
-            }`}
-          >
-            <div className="h-24 rounded-lg border border-dashed border-border flex items-center justify-center">
-              <div className="text-center">
-                <X size={20} className="mx-auto text-muted" />
+            {!form.thumbnail && <Check size={16} className="text-orange" />}
+          </div>
+        </button>
 
-                <p className="text-xs text-muted mt-2">No thumbnail</p>
-              </div>
-            </div>
+        {thumbnailsLoading && (
+          <div className="flex items-center gap-2 text-sm text-muted py-4">
+            <Loader2 size={16} className="animate-spin" />
+            Loading available thumbnails...
+          </div>
+        )}
 
-            <div className="flex items-center justify-between mt-3">
-              <span className="text-xs font-medium text-text">No image</span>
+        {!thumbnailsLoading && thumbnailsError && (
+          <p className="text-xs text-red-400">
+            Unable to load thumbnails. You can still create your course without
+            one.
+          </p>
+        )}
 
-              {!form.thumbnail && <Check size={16} className="text-orange" />}
-            </div>
-          </button>
+        {!thumbnailsLoading && !thumbnailsError && thumbnails.length === 0 && (
+          <p className="text-xs text-muted py-2">
+            No active course thumbnails are currently available.
+          </p>
+        )}
 
-          {/* LOADING */}
+        {!thumbnailsLoading && thumbnails.length > 0 && (
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            {thumbnails.map((thumbnail) => {
+              const selected = form.thumbnail === thumbnail._id;
 
-          {thumbnailsLoading && (
-            <div className="flex items-center gap-2 text-sm text-muted py-4">
-              <Loader2 size={16} className="animate-spin" />
-              Loading available thumbnails...
-            </div>
-          )}
-
-          {/* ERROR */}
-
-          {!thumbnailsLoading && thumbnailsError && (
-            <p className="text-xs text-red-400">
-              Unable to load thumbnails. You can still create your course
-              without one.
-            </p>
-          )}
-
-          {/* EMPTY */}
-
-          {!thumbnailsLoading &&
-            !thumbnailsError &&
-            thumbnails.length === 0 && (
-              <p className="text-xs text-muted py-2">
-                No active course thumbnails are currently available. You can
-                continue without selecting one.
-              </p>
-            )}
-
-          {/* THUMBNAIL GRID */}
-
-          {!thumbnailsLoading && thumbnails.length > 0 && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              {thumbnails.map((thumbnail) => {
-                const selected = form.thumbnail === thumbnail._id;
-
-                return (
-                  <button
-                    key={thumbnail._id}
-                    type="button"
-                    onClick={() => set("thumbnail", thumbnail._id)}
-                    className={`relative overflow-hidden rounded-xl border text-left transition ${
-                      selected
-                        ? "border-orange ring-2 ring-orange/20"
-                        : "border-border hover:border-orange/50"
-                    }`}
-                  >
-                    <div className="aspect-video bg-surfaceHigh overflow-hidden">
-                      {thumbnail.image?.url ? (
-                        <img
-                          src={thumbnail.image.url}
-                          alt={thumbnail.title}
-                          className="w-full h-full object-cover"
-                          loading="lazy"
-                        />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center text-muted text-xs">
-                          Image unavailable
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="p-3 bg-surfaceHigh">
-                      <p className="text-xs font-semibold text-text truncate">
-                        {thumbnail.title}
-                      </p>
-
-                      {thumbnail.category?.name && (
-                        <p className="text-[10px] text-muted mt-1 truncate">
-                          {thumbnail.category.name}
-                        </p>
-                      )}
-                    </div>
-
-                    {selected && (
-                      <div className="absolute top-2 right-2 w-7 h-7 rounded-full bg-orange text-white flex items-center justify-center shadow-lg">
-                        <Check size={15} strokeWidth={3} />
+              return (
+                <button
+                  key={thumbnail._id}
+                  type="button"
+                  onClick={() => set("thumbnail", thumbnail._id)}
+                  className={`relative overflow-hidden rounded-xl border text-left transition ${
+                    selected
+                      ? "border-orange ring-2 ring-orange/20"
+                      : "border-border hover:border-orange/50"
+                  }`}
+                >
+                  <div className="aspect-video bg-surfaceHigh overflow-hidden">
+                    {thumbnail.image?.url ? (
+                      <img
+                        src={thumbnail.image.url}
+                        alt={thumbnail.title}
+                        className="w-full h-full object-cover"
+                        loading="lazy"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-muted text-xs">
+                        Image unavailable
                       </div>
                     )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+                  </div>
 
-          {/* SELECTED THUMBNAIL */}
+                  <div className="p-3 bg-surfaceHigh">
+                    <p className="text-xs font-semibold text-text truncate">
+                      {thumbnail.title}
+                    </p>
 
-          {form.thumbnail && (
-            <p className="text-xs text-orange font-medium">
-              <Check size={13} className="inline mr-1" />
-              {thumbnails.find((item) => item._id === form.thumbnail)?.title ||
-                "Thumbnail selected"}
-            </p>
-          )}
-        </div>
+                    {thumbnail.category?.name && (
+                      <p className="text-[10px] text-muted mt-1 truncate">
+                        {thumbnail.category.name}
+                      </p>
+                    )}
+                  </div>
 
-        <Textarea
-          label="Course Description *"
-          value={form.description}
-          onChange={(e) => set("description", e.target.value)}
-          placeholder="Detailed description of what students will learn..."
-          rows={9}
-          required
-        />
+                  {selected && (
+                    <div className="absolute top-2 right-2 w-7 h-7 rounded-full bg-orange text-white flex items-center justify-center shadow-lg">
+                      <Check size={15} strokeWidth={3} />
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {form.thumbnail && (
+          <p className="text-xs text-orange font-medium">
+            <Check size={13} className="inline mr-1" />
+            {thumbnails.find((item) => item._id === form.thumbnail)?.title ||
+              "Thumbnail selected"}
+          </p>
+        )}
       </div>
-    );
-  };
+
+      <Textarea
+        label="Course Description *"
+        value={form.description}
+        onChange={(e) => set("description", e.target.value)}
+        placeholder="Detailed description of what students will learn..."
+        rows={9}
+        required
+      />
+    </div>
+  );
 
   // ==========================================================
-  // STEP 2
+  // STEP 2: CLASSIFICATION
   // ==========================================================
 
   const renderClassification = () => {
@@ -930,18 +862,9 @@ export default function CreateCourse() {
             value={form.level}
             onChange={(e) => set("level", e.target.value)}
             options={[
-              {
-                value: "beginner",
-                label: "Beginner",
-              },
-              {
-                value: "intermediate",
-                label: "Intermediate",
-              },
-              {
-                value: "advanced",
-                label: "Advanced",
-              },
+              { value: "beginner", label: "Beginner" },
+              { value: "intermediate", label: "Intermediate" },
+              { value: "advanced", label: "Advanced" },
             ]}
           />
 
@@ -950,26 +873,11 @@ export default function CreateCourse() {
             value={form.language}
             onChange={(e) => set("language", e.target.value)}
             options={[
-              {
-                value: "English",
-                label: "English",
-              },
-              {
-                value: "Pidgin",
-                label: "Pidgin English",
-              },
-              {
-                value: "Yoruba",
-                label: "Yoruba",
-              },
-              {
-                value: "Igbo",
-                label: "Igbo",
-              },
-              {
-                value: "Hausa",
-                label: "Hausa",
-              },
+              { value: "English", label: "English" },
+              { value: "Pidgin", label: "Pidgin English" },
+              { value: "Yoruba", label: "Yoruba" },
+              { value: "Igbo", label: "Igbo" },
+              { value: "Hausa", label: "Hausa" },
             ]}
           />
         </div>
@@ -1004,169 +912,167 @@ export default function CreateCourse() {
   };
 
   // ==========================================================
-  // STEP 3
+  // STEP 3: LEARNING
   // ==========================================================
 
-  const renderLearning = () => {
-    return (
-      <div className="space-y-6">
-        {renderStepHeader(
-          "Learning",
-          "Define what students should know before starting and what they should be able to accomplish after completing the course.",
-          Lightbulb,
-        )}
+  const renderLearning = () => (
+    <div className="space-y-6">
+      {renderStepHeader(
+        "Learning",
+        "Define what students should know before starting and what they should be able to accomplish after completing the course.",
+        Lightbulb,
+      )}
 
-        <ArrayField
-          title="Prerequisites"
-          description="What should students know or have before starting?"
-          value={prerequisiteInput}
-          setValue={setPrerequisiteInput}
-          placeholder="e.g. Basic JavaScript knowledge"
-          items={form.prerequisites}
-          onAdd={() =>
-            addItem("prerequisites", prerequisiteInput, setPrerequisiteInput)
-          }
-          onRemove={(index) => removeItem("prerequisites", index)}
-          listStyle="card"
-        />
+      <ArrayField
+        title="Prerequisites"
+        description="What should students know or have before starting?"
+        value={prerequisiteInput}
+        setValue={setPrerequisiteInput}
+        placeholder="e.g. Basic JavaScript knowledge"
+        items={form.prerequisites}
+        onAdd={() =>
+          addItem("prerequisites", prerequisiteInput, setPrerequisiteInput)
+        }
+        onRemove={(index) => removeItem("prerequisites", index)}
+        listStyle="card"
+      />
 
-        <ArrayField
-          title="Learning Outcomes *"
-          description="What should students be able to do after completing this course?"
-          value={outcomeInput}
-          setValue={setOutcomeInput}
-          placeholder="e.g. Build production-ready React applications"
-          items={form.learningOutcomes}
-          onAdd={() =>
-            addItem("learningOutcomes", outcomeInput, setOutcomeInput)
-          }
-          onRemove={(index) => removeItem("learningOutcomes", index)}
-          listStyle="card"
-          accent="orange"
-        />
+      <ArrayField
+        title="Learning Outcomes *"
+        description="What should students be able to do after completing this course?"
+        value={outcomeInput}
+        setValue={setOutcomeInput}
+        placeholder="e.g. Build production-ready React applications"
+        items={form.learningOutcomes}
+        onAdd={() => addItem("learningOutcomes", outcomeInput, setOutcomeInput)}
+        onRemove={(index) => removeItem("learningOutcomes", index)}
+        listStyle="card"
+        accent="orange"
+      />
+    </div>
+  );
+
+  // ==========================================================
+  // STEP 4: PRICING
+  // ==========================================================
+
+  const renderPricing = () => (
+    <div className="space-y-6">
+      {renderStepHeader(
+        "Pricing",
+        "Configure how students will pay for this course.",
+        CircleDollarSign,
+      )}
+
+      <div className="space-y-3">
+        <label className="block text-sm font-medium text-text">
+          Course Type
+        </label>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <CourseTypeCard
+            active={form.isFree}
+            title="Free Course"
+            description="Students can enroll without payment."
+            icon={BookOpen}
+            onClick={() => {
+              setForm((prev) => ({
+                ...prev,
+                isFree: true,
+                price: 0,
+                discountPrice: null,
+                discountExpiry: "",
+                installments: {
+                  ...prev.installments,
+                  enabled: false,
+                  count: 0,
+                },
+              }));
+            }}
+          />
+
+          <CourseTypeCard
+            active={!form.isFree}
+            title="Paid Course"
+            description="Students must pay to enroll."
+            icon={CircleDollarSign}
+            onClick={() => set("isFree", false)}
+          />
+        </div>
       </div>
-    );
-  };
 
-  // ==========================================================
-  // STEP 4
-  // ==========================================================
-
-  const renderPricing = () => {
-    return (
-      <div className="space-y-6">
-        {renderStepHeader(
-          "Pricing",
-          "Configure how students will pay for this course.",
-          CircleDollarSign,
-        )}
-
-        <div className="space-y-3">
-          <label className="block text-sm font-medium text-text">
-            Course Type
-          </label>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <CourseTypeCard
-              active={form.isFree}
-              title="Free Course"
-              description="Students can enroll without payment."
-              icon={BookOpen}
-              onClick={() => {
-                set("isFree", true);
-
-                set("price", 0);
-
-                set("discountPrice", null);
-
-                set("discountExpiry", "");
-
-                setNested("installments", "enabled", false);
-              }}
+      {!form.isFree && (
+        <>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <Input
+              label="Course Price (₦) *"
+              type="number"
+              min="0"
+              value={form.price}
+              onChange={(e) => set("price", e.target.value)}
+              placeholder="e.g. 150000"
             />
 
-            <CourseTypeCard
-              active={!form.isFree}
-              title="Paid Course"
-              description="Students must pay to enroll."
-              icon={CircleDollarSign}
-              onClick={() => set("isFree", false)}
+            <Input
+              label="Discount Price (₦)"
+              type="number"
+              min="0"
+              value={form.discountPrice ?? ""}
+              onChange={(e) => set("discountPrice", e.target.value)}
+              placeholder="e.g. 120000"
             />
           </div>
-        </div>
 
-        {!form.isFree && (
-          <>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <Input
-                label="Course Price (₦) *"
-                type="number"
-                min="0"
-                value={form.price}
-                onChange={(e) => set("price", e.target.value)}
-                placeholder="e.g. 150000"
-              />
+          <Input
+            label="Discount Expiry"
+            type="date"
+            value={form.discountExpiry}
+            onChange={(e) => set("discountExpiry", e.target.value)}
+          />
 
-              <Input
-                label="Discount Price (₦)"
-                type="number"
-                min="0"
-                value={form.discountPrice ?? ""}
-                onChange={(e) => set("discountPrice", e.target.value)}
-                placeholder="e.g. 120000"
+          <div className="border border-border rounded-2xl p-4 md:p-5 space-y-5">
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-orange/10 text-orange flex items-center justify-center">
+                  <Layers3 size={17} />
+                </div>
+
+                <div>
+                  <h3 className="text-sm font-semibold text-text">
+                    Installment Payments
+                  </h3>
+
+                  <p className="text-xs text-muted mt-1">
+                    Allow students to pay for the course in installments.
+                  </p>
+                </div>
+              </div>
+
+              <Toggle
+                checked={form.installments.enabled}
+                onChange={(value) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    installments: {
+                      ...prev.installments,
+                      enabled: value,
+                      count: value
+                        ? Math.max(Number(prev.installments.count) || 2, 2)
+                        : 0,
+                    },
+                  }))
+                }
               />
             </div>
 
-            <Input
-              label="Discount Expiry"
-              type="date"
-              value={form.discountExpiry}
-              onChange={(e) => set("discountExpiry", e.target.value)}
-            />
-
-            <div className="border border-border rounded-2xl p-4 md:p-5 space-y-5">
-              <div className="flex items-start justify-between gap-4">
-                <div className="flex items-start gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-orange/10 text-orange flex items-center justify-center">
-                    <Layers3 size={17} />
-                  </div>
-
-                  <div>
-                    <h3 className="text-sm font-semibold text-text">
-                      Installment Payments
-                    </h3>
-
-                    <p className="text-xs text-muted mt-1">
-                      Allow students to pay for the course in installments.
-                    </p>
-                  </div>
-                </div>
-
-                <Toggle
-                  checked={form.installments.enabled}
-                  onChange={(value) =>
-                    setNested("installments", "enabled", value)
-                  }
-                />
-              </div>
-
-              {form.installments.enabled && (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <Input
-                    label="Installment Amount (₦)"
-                    type="number"
-                    min="0"
-                    value={form.installments.amount}
-                    onChange={(e) =>
-                      setNested("installments", "amount", e.target.value)
-                    }
-                    placeholder="e.g. 50000"
-                  />
-
+            {form.installments.enabled && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <Input
                     label="Number of Payments"
                     type="number"
-                    min="1"
+                    min="2"
+                    step="1"
                     value={form.installments.count}
                     onChange={(e) =>
                       setNested("installments", "count", e.target.value)
@@ -1175,218 +1081,192 @@ export default function CreateCourse() {
                   />
 
                   <Select
-                    label="Interval"
+                    label="Payment Interval"
                     value={form.installments.interval}
                     onChange={(e) =>
                       setNested("installments", "interval", e.target.value)
                     }
                     options={[
-                      {
-                        value: "weekly",
-                        label: "Weekly",
-                      },
-                      {
-                        value: "monthly",
-                        label: "Monthly",
-                      },
+                      { value: "weekly", label: "Weekly" },
+                      { value: "monthly", label: "Monthly" },
                     ]}
                   />
                 </div>
-              )}
-            </div>
-          </>
-        )}
-      </div>
-    );
-  };
+
+                <div className="rounded-xl bg-orange/5 border border-orange/20 p-4">
+                  <p className="text-sm font-medium text-text">
+                    How installment payments work
+                  </p>
+
+                  <p className="text-xs text-muted mt-2 leading-6">
+                    DEVAD automatically calculates the installment amounts from
+                    the effective course price. Students will also have the
+                    option to pay the full course price instead of choosing
+                    installments.
+                  </p>
+
+                  <p className="text-xs text-muted mt-2 leading-6">
+                    Course content access will progress as students complete
+                    their verified installment payments.
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
 
   // ==========================================================
-  // STEP 5
+  // STEP 5: SETTINGS AND LIVE CLASSES
   // ==========================================================
 
-  const renderSettings = () => {
-    return (
-      <div className="space-y-6">
-        {renderStepHeader(
-          "Settings & Live Classes",
-          "Configure enrollment, student features and live teaching.",
-          Settings2,
-        )}
+  const renderSettings = () => (
+    <div className="space-y-6">
+      {renderStepHeader(
+        "Settings & Live Classes",
+        "Configure enrollment, student features and live teaching.",
+        Settings2,
+      )}
 
-        <div className="space-y-4">
-          <div className="flex items-center gap-2">
-            <Settings2 size={16} className="text-orange" />
-
-            <h3 className="text-sm font-semibold text-text">Course Settings</h3>
-          </div>
-
-          <Select
-            label="Enrollment Type"
-            value={form.settings.enrollmentType}
-            onChange={(e) =>
-              setNested("settings", "enrollmentType", e.target.value)
-            }
-            options={[
-              {
-                value: "open",
-                label: "Open Enrollment",
-              },
-              {
-                value: "invite",
-                label: "Invite Only",
-              },
-            ]}
-          />
-
-          <div className="space-y-2">
-            <SettingToggle
-              label="Certificate"
-              description="Issue a certificate when students complete the course."
-              checked={form.settings.hasCertificate}
-              onChange={(value) =>
-                setNested("settings", "hasCertificate", value)
-              }
-            />
-
-            <SettingToggle
-              label="Discussion"
-              description="Allow students to participate in course discussions."
-              checked={form.settings.hasDiscussion}
-              onChange={(value) =>
-                setNested("settings", "hasDiscussion", value)
-              }
-            />
-
-            <SettingToggle
-              label="Drip Content"
-              description="Release course content gradually over time."
-              checked={form.settings.dripContent}
-              onChange={(value) => setNested("settings", "dripContent", value)}
-            />
-
-            <SettingToggle
-              label="Allow Downloads"
-              description="Allow students to download permitted course resources."
-              checked={form.settings.allowDownloads}
-              onChange={(value) =>
-                setNested("settings", "allowDownloads", value)
-              }
-            />
-          </div>
+      <div className="space-y-4">
+        <div className="flex items-center gap-2">
+          <Settings2 size={16} className="text-orange" />
+          <h3 className="text-sm font-semibold text-text">Course Settings</h3>
         </div>
 
-        {/* LIVE CLASSES */}
+        <Select
+          label="Enrollment Type"
+          value={form.settings.enrollmentType}
+          onChange={(e) =>
+            setNested("settings", "enrollmentType", e.target.value)
+          }
+          options={[
+            { value: "open", label: "Open Enrollment" },
+            { value: "invite", label: "Invite Only" },
+          ]}
+        />
 
-        <div className="border border-border rounded-2xl p-4 md:p-5 space-y-5">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-xl bg-orange/10 text-orange flex items-center justify-center">
-                <Video size={17} />
-              </div>
+        <div className="space-y-2">
+          <SettingToggle
+            label="Certificate"
+            description="Issue a certificate when students complete the course."
+            checked={form.settings.hasCertificate}
+            onChange={(value) => setNested("settings", "hasCertificate", value)}
+          />
 
-              <div>
-                <h3 className="text-sm font-semibold text-text">
-                  Live Classes
-                </h3>
+          <SettingToggle
+            label="Discussion"
+            description="Allow students to participate in course discussions."
+            checked={form.settings.hasDiscussion}
+            onChange={(value) => setNested("settings", "hasDiscussion", value)}
+          />
 
-                <p className="text-xs text-muted mt-1">
-                  Schedule live teaching sessions for students.
-                </p>
-              </div>
+          <SettingToggle
+            label="Drip Content"
+            description="Release course content gradually over time."
+            checked={form.settings.dripContent}
+            onChange={(value) => setNested("settings", "dripContent", value)}
+          />
+
+          <SettingToggle
+            label="Allow Downloads"
+            description="Allow students to download permitted course resources."
+            checked={form.settings.allowDownloads}
+            onChange={(value) => setNested("settings", "allowDownloads", value)}
+          />
+        </div>
+      </div>
+
+      {/* LIVE CLASSES */}
+
+      <div className="border border-border rounded-2xl p-4 md:p-5 space-y-5">
+        <div className="flex items-start justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-orange/10 text-orange flex items-center justify-center">
+              <Video size={17} />
             </div>
 
-            <Toggle
-              checked={form.liveClasses.enabled}
-              onChange={(value) => setNested("liveClasses", "enabled", value)}
-            />
+            <div>
+              <h3 className="text-sm font-semibold text-text">Live Classes</h3>
+
+              <p className="text-xs text-muted mt-1">
+                Schedule live teaching sessions for students.
+              </p>
+            </div>
           </div>
 
-          {form.liveClasses.enabled && (
-            <div className="space-y-4 pt-1">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <Select
-                  label="Frequency"
-                  value={form.liveClasses.frequency}
-                  onChange={(e) =>
-                    setNested("liveClasses", "frequency", e.target.value)
-                  }
-                  options={[
-                    {
-                      value: "once",
-                      label: "Once",
-                    },
-                    {
-                      value: "weekly",
-                      label: "Weekly",
-                    },
-                    {
-                      value: "twice-weekly",
-                      label: "Twice Weekly",
-                    },
-                    {
-                      value: "three-times-weekly",
-                      label: "Three Times Weekly",
-                    },
-                    {
-                      value: "custom",
-                      label: "Custom",
-                    },
-                  ]}
-                />
+          <Toggle
+            checked={form.liveClasses.enabled}
+            onChange={(value) => setNested("liveClasses", "enabled", value)}
+          />
+        </div>
 
-                <Input
-                  label="Duration (minutes)"
-                  type="number"
-                  min="15"
-                  value={form.liveClasses.duration}
-                  onChange={(e) =>
-                    setNested("liveClasses", "duration", e.target.value)
-                  }
-                  placeholder="60"
-                />
-              </div>
-
+        {form.liveClasses.enabled && (
+          <div className="space-y-4 pt-1">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <Select
-                label="Platform"
-                value={form.liveClasses.platform}
+                label="Frequency"
+                value={form.liveClasses.frequency}
                 onChange={(e) =>
-                  setNested("liveClasses", "platform", e.target.value)
+                  setNested("liveClasses", "frequency", e.target.value)
                 }
                 options={[
+                  { value: "once", label: "Once" },
+                  { value: "weekly", label: "Weekly" },
+                  { value: "twice-weekly", label: "Twice Weekly" },
                   {
-                    value: "devad-live",
-                    label: "DEVAD Live",
+                    value: "three-times-weekly",
+                    label: "Three Times Weekly",
                   },
-                  {
-                    value: "google-meet",
-                    label: "Google Meet",
-                  },
-                  {
-                    value: "zoom",
-                    label: "Zoom",
-                  },
-                  {
-                    value: "microsoft-teams",
-                    label: "Microsoft Teams",
-                  },
+                  { value: "custom", label: "Custom" },
                 ]}
               />
 
-              <Textarea
-                label="Live Class Description"
-                value={form.liveClasses.description}
+              <Input
+                label="Duration (minutes)"
+                type="number"
+                min="15"
+                value={form.liveClasses.duration}
                 onChange={(e) =>
-                  setNested("liveClasses", "description", e.target.value)
+                  setNested("liveClasses", "duration", e.target.value)
                 }
-                placeholder="Describe how your live classes will work..."
-                rows={4}
+                placeholder="60"
               />
             </div>
-          )}
-        </div>
+
+            <Select
+              label="Platform"
+              value={form.liveClasses.platform}
+              onChange={(e) =>
+                setNested("liveClasses", "platform", e.target.value)
+              }
+              options={[
+                { value: "devad-live", label: "DEVAD Live" },
+                { value: "google-meet", label: "Google Meet" },
+                { value: "zoom", label: "Zoom" },
+                {
+                  value: "microsoft-teams",
+                  label: "Microsoft Teams",
+                },
+              ]}
+            />
+
+            <Textarea
+              label="Live Class Description"
+              value={form.liveClasses.description}
+              onChange={(e) =>
+                setNested("liveClasses", "description", e.target.value)
+              }
+              placeholder="Describe how your live classes will work..."
+              rows={4}
+            />
+          </div>
+        )}
       </div>
-    );
-  };
+    </div>
+  );
 
   // ==========================================================
   // CURRENT STEP
@@ -1396,19 +1276,14 @@ export default function CreateCourse() {
     switch (step) {
       case 1:
         return renderBasicInformation();
-
       case 2:
         return renderClassification();
-
       case 3:
         return renderLearning();
-
       case 4:
         return renderPricing();
-
       case 5:
         return renderSettings();
-
       default:
         return null;
     }
@@ -1454,11 +1329,8 @@ export default function CreateCourse() {
 
         <div className="hidden lg:flex items-center gap-2 px-3 py-2 rounded-xl bg-surface border border-border">
           <BookOpen size={15} className="text-orange" />
-
           <span className="text-xs text-muted">Course setup</span>
-
           <ChevronRight size={13} className="text-muted" />
-
           <span className="text-xs font-medium text-text">
             {Math.round((step / STEPS.length) * 100)}% complete
           </span>
@@ -1488,17 +1360,13 @@ export default function CreateCourse() {
             className="inline-flex items-center gap-2 px-4 py-2.5 bg-surfaceHigh border border-border text-text font-semibold rounded-xl text-sm hover:border-orange/40 transition disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <ArrowLeft size={16} />
-
             {step === 1 ? "Cancel" : "Previous"}
           </button>
 
           <div className="hidden sm:flex items-center gap-2 text-xs text-muted">
             <span>Step</span>
-
             <span className="font-semibold text-text">{step}</span>
-
             <span>of</span>
-
             <span className="font-semibold text-text">{STEPS.length}</span>
           </div>
 
@@ -1559,7 +1427,6 @@ function ArrayField({
     <div className="space-y-3">
       <div>
         <h3 className="text-sm font-semibold text-text">{title}</h3>
-
         <p className="text-xs text-muted mt-1">{description}</p>
       </div>
 
@@ -1681,7 +1548,6 @@ function CourseTypeCard({ active, title, description, icon: Icon, onClick }) {
 
         <div className="min-w-0">
           <p className="font-semibold text-sm text-text">{title}</p>
-
           <p className="text-xs text-muted mt-1 leading-5">{description}</p>
         </div>
 
@@ -1728,7 +1594,6 @@ function SettingToggle({ label, description, checked, onChange }) {
     <div className="flex items-center justify-between gap-4 p-4 rounded-xl bg-surfaceHigh border border-border">
       <div className="min-w-0">
         <p className="text-sm font-medium text-text">{label}</p>
-
         <p className="text-xs text-muted mt-1 leading-5">{description}</p>
       </div>
 

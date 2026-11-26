@@ -1,6 +1,6 @@
 import slugifyLib from "slugify";
 
-const createSlug = (text) => {
+export const createSlug = (text) => {
   return slugifyLib(text, {
     lower: true,
     strict: true,
