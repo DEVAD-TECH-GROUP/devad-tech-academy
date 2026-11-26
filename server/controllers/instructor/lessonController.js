@@ -1,3 +1,4 @@
+
 import mongoose from "mongoose";
 
 import Lesson from "../../models/course/Lesson.js";
@@ -13,6 +14,43 @@ import {
   updateLessonValidator,
 } from "../../validators/instructor/lessonValidator.js";
 
+import { RESOURCE_TYPES } from "../../utils/constants.js";
+
+// ============================================================
+// HELPERS
+// ============================================================
+
+const isValidObjectId = (id) =>
+  mongoose.Types.ObjectId.isValid(id);
+
+const getUploadedFileUrl = (file) =>
+  file?.path || file?.secure_url || file?.url || null;
+
+const inferResourceType = (filename) => {
+  const extension = filename
+    ?.split(".")
+    .pop()
+    ?.toLowerCase();
+
+  switch (extension) {
+    case "pdf":
+      return RESOURCE_TYPES.PDF;
+
+    case "ppt":
+    case "pptx":
+      return RESOURCE_TYPES.SLIDES;
+
+    case "mp4":
+    case "mov":
+    case "avi":
+    case "mkv":
+      return RESOURCE_TYPES.VIDEO;
+
+    default:
+      return RESOURCE_TYPES.OTHER;
+  }
+};
+
 // ============================================================
 // GET LESSONS
 // ============================================================
@@ -20,7 +58,7 @@ import {
 export const getLessons = asyncHandler(async (req, res) => {
   const { moduleId } = req.params;
 
-  if (!mongoose.Types.ObjectId.isValid(moduleId)) {
+  if (!isValidObjectId(moduleId)) {
     return sendResponse(res, 400, "Invalid module ID");
   }
 
@@ -68,10 +106,14 @@ export const getLesson = asyncHandler(async (req, res) => {
   const { moduleId, id } = req.params;
 
   if (
-    !mongoose.Types.ObjectId.isValid(moduleId) ||
-    !mongoose.Types.ObjectId.isValid(id)
+    !isValidObjectId(moduleId) ||
+    !isValidObjectId(id)
   ) {
-    return sendResponse(res, 400, "Invalid module or lesson ID");
+    return sendResponse(
+      res,
+      400,
+      "Invalid module or lesson ID"
+    );
   }
 
   const module = await Module.findById(moduleId);
@@ -114,14 +156,10 @@ export const getLesson = asyncHandler(async (req, res) => {
 // CREATE LESSON
 // ============================================================
 
-// ============================================================
-// CREATE LESSON
-// ============================================================
-
 export const createLesson = asyncHandler(async (req, res) => {
   const { moduleId } = req.params;
 
-  if (!mongoose.Types.ObjectId.isValid(moduleId)) {
+  if (!isValidObjectId(moduleId)) {
     return sendResponse(res, 400, "Invalid module ID");
   }
 
@@ -175,22 +213,20 @@ export const createLesson = asyncHandler(async (req, res) => {
     video: {
       duration:
         duration !== undefined
-          ? duration
+          ? Number(duration)
           : 0,
     },
   });
 
-  await Module.findByIdAndUpdate(moduleId, {
-    $inc: {
-      totalLessons: 1,
-    },
-  });
+  await Module.updateOne(
+    { _id: moduleId },
+    { $inc: { totalLessons: 1 } }
+  );
 
-  await Course.findByIdAndUpdate(course._id, {
-    $inc: {
-      totalLessons: 1,
-    },
-  });
+  await Course.updateOne(
+    { _id: course._id },
+    { $inc: { totalLessons: 1 } }
+  );
 
   return sendResponse(
     res,
@@ -204,20 +240,12 @@ export const createLesson = asyncHandler(async (req, res) => {
 // UPDATE LESSON
 // ============================================================
 
-// ============================================================
-// UPDATE LESSON
-// ============================================================
-
 export const updateLesson = asyncHandler(async (req, res) => {
   const { moduleId, id } = req.params;
 
-  // ----------------------------------------------------------
-  // Validate IDs
-  // ----------------------------------------------------------
-
   if (
-    !mongoose.Types.ObjectId.isValid(moduleId) ||
-    !mongoose.Types.ObjectId.isValid(id)
+    !isValidObjectId(moduleId) ||
+    !isValidObjectId(id)
   ) {
     return sendResponse(
       res,
@@ -225,10 +253,6 @@ export const updateLesson = asyncHandler(async (req, res) => {
       "Invalid module or lesson ID"
     );
   }
-
-  // ----------------------------------------------------------
-  // Validate request body
-  // ----------------------------------------------------------
 
   const { error, value } = updateLessonValidator(req.body);
 
@@ -240,119 +264,6 @@ export const updateLesson = asyncHandler(async (req, res) => {
         .map((detail) => detail.message)
         .join(", ")
     );
-  }
-
-  // ----------------------------------------------------------
-  // Find module
-  // ----------------------------------------------------------
-
-  const module = await Module.findById(moduleId);
-
-  if (!module) {
-    return sendResponse(
-      res,
-      404,
-      "Module not found"
-    );
-  }
-
-  // ----------------------------------------------------------
-  // Make sure instructor owns the course
-  // ----------------------------------------------------------
-
-  const course = await Course.findOne({
-    _id: module.course,
-    instructor: req.user._id,
-  });
-
-  if (!course) {
-    return sendResponse(
-      res,
-      404,
-      "Course not found"
-    );
-  }
-
-  // ----------------------------------------------------------
-  // Find lesson
-  // ----------------------------------------------------------
-
-  const lesson = await Lesson.findOne({
-    _id: id,
-    module: moduleId,
-    course: course._id,
-  });
-
-  if (!lesson) {
-    return sendResponse(
-      res,
-      404,
-      "Lesson not found"
-    );
-  }
-
-  // ----------------------------------------------------------
-  // Separate duration because it is stored inside video
-  // ----------------------------------------------------------
-
-  const {
-    duration,
-    ...lessonData
-  } = value;
-
-  // ----------------------------------------------------------
-  // Update normal lesson fields
-  // ----------------------------------------------------------
-
-  Object.assign(
-    lesson,
-    lessonData
-  );
-
-  // ----------------------------------------------------------
-  // Update duration inside video
-  // ----------------------------------------------------------
-
-  if (duration !== undefined) {
-    lesson.video = {
-      ...(lesson.video?.toObject?.() ||
-        lesson.video ||
-        {}),
-
-      duration: Number(duration),
-    };
-  }
-
-  // ----------------------------------------------------------
-  // Save lesson
-  // ----------------------------------------------------------
-
-  await lesson.save();
-
-  // ----------------------------------------------------------
-  // Return updated lesson
-  // ----------------------------------------------------------
-
-  return sendResponse(
-    res,
-    200,
-    "Lesson updated successfully",
-    lesson
-  );
-});
-
-// ============================================================
-// DELETE LESSON
-// ============================================================
-
-export const deleteLesson = asyncHandler(async (req, res) => {
-  const { moduleId, id } = req.params;
-
-  if (
-    !mongoose.Types.ObjectId.isValid(moduleId) ||
-    !mongoose.Types.ObjectId.isValid(id)
-  ) {
-    return sendResponse(res, 400, "Invalid module or lesson ID");
   }
 
   const module = await Module.findById(moduleId);
@@ -380,7 +291,79 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     return sendResponse(res, 404, "Lesson not found");
   }
 
-  // Delete resources belonging to this lesson.
+  const {
+    duration,
+    ...lessonData
+  } = value;
+
+  Object.assign(lesson, lessonData);
+
+  if (duration !== undefined) {
+    const existingVideo =
+      lesson.video?.toObject?.() ||
+      lesson.video ||
+      {};
+
+    lesson.video = {
+      ...existingVideo,
+      duration: Number(duration),
+    };
+  }
+
+  await lesson.save();
+
+  return sendResponse(
+    res,
+    200,
+    "Lesson updated successfully",
+    lesson
+  );
+});
+
+// ============================================================
+// DELETE LESSON
+// ============================================================
+
+export const deleteLesson = asyncHandler(async (req, res) => {
+  const { moduleId, id } = req.params;
+
+  if (
+    !isValidObjectId(moduleId) ||
+    !isValidObjectId(id)
+  ) {
+    return sendResponse(
+      res,
+      400,
+      "Invalid module or lesson ID"
+    );
+  }
+
+  const module = await Module.findById(moduleId);
+
+  if (!module) {
+    return sendResponse(res, 404, "Module not found");
+  }
+
+  const course = await Course.findOne({
+    _id: module.course,
+    instructor: req.user._id,
+  });
+
+  if (!course) {
+    return sendResponse(res, 404, "Course not found");
+  }
+
+  const lesson = await Lesson.findOne({
+    _id: id,
+    module: moduleId,
+    course: course._id,
+  });
+
+  if (!lesson) {
+    return sendResponse(res, 404, "Lesson not found");
+  }
+
+  // Remove resource database records.
   await Resource.deleteMany({
     lesson: lesson._id,
   });
@@ -389,38 +372,48 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     _id: lesson._id,
   });
 
-  await Module.findByIdAndUpdate(moduleId, {
-    $inc: {
-      totalLessons: -1,
-    },
-  });
-
-  await Course.findByIdAndUpdate(course._id, {
-    $inc: {
-      totalLessons: -1,
-    },
-  });
-
-  // Prevent counters from becoming negative.
-  await Module.findByIdAndUpdate(moduleId, [
-    {
-      $set: {
-        totalLessons: {
-          $max: ["$totalLessons", 0],
+  // Decrement counters without allowing negative values.
+  await Module.updateOne(
+    { _id: moduleId },
+    [
+      {
+        $set: {
+          totalLessons: {
+            $max: [
+              0,
+              {
+                $subtract: [
+                  { $ifNull: ["$totalLessons", 0] },
+                  1,
+                ],
+              },
+            ],
+          },
         },
       },
-    },
-  ]);
+    ]
+  );
 
-  await Course.findByIdAndUpdate(course._id, [
-    {
-      $set: {
-        totalLessons: {
-          $max: ["$totalLessons", 0],
+  await Course.updateOne(
+    { _id: course._id },
+    [
+      {
+        $set: {
+          totalLessons: {
+            $max: [
+              0,
+              {
+                $subtract: [
+                  { $ifNull: ["$totalLessons", 0] },
+                  1,
+                ],
+              },
+            ],
+          },
         },
       },
-    },
-  ]);
+    ]
+  );
 
   return sendResponse(
     res,
@@ -436,7 +429,7 @@ export const deleteLesson = asyncHandler(async (req, res) => {
 export const uploadVideo = asyncHandler(async (req, res) => {
   const { id } = req.params;
 
-  if (!mongoose.Types.ObjectId.isValid(id)) {
+  if (!isValidObjectId(id)) {
     return sendResponse(res, 400, "Invalid lesson ID");
   }
 
@@ -459,10 +452,30 @@ export const uploadVideo = asyncHandler(async (req, res) => {
     return sendResponse(res, 404, "Course not found");
   }
 
+  const videoUrl = getUploadedFileUrl(req.file);
+
+  if (!req.file.public_id || !videoUrl) {
+    return sendResponse(
+      res,
+      500,
+      "Video upload completed without valid Cloudinary metadata"
+    );
+  }
+
+  const duration = Number(req.body.duration || 0);
+
+  if (!Number.isFinite(duration) || duration < 0) {
+    return sendResponse(
+      res,
+      400,
+      "Video duration must be a valid non-negative number"
+    );
+  }
+
   lesson.video = {
     public_id: req.file.public_id,
-    url: req.file.path,
-    duration: Number(req.body.duration || 0),
+    url: videoUrl,
+    duration,
     thumbnail: req.body.thumbnail || null,
   };
 
@@ -483,7 +496,7 @@ export const uploadVideo = asyncHandler(async (req, res) => {
 export const uploadResource = asyncHandler(async (req, res) => {
   const { id } = req.params;
 
-  if (!mongoose.Types.ObjectId.isValid(id)) {
+  if (!isValidObjectId(id)) {
     return sendResponse(res, 400, "Invalid lesson ID");
   }
 
@@ -506,36 +519,69 @@ export const uploadResource = asyncHandler(async (req, res) => {
     return sendResponse(res, 404, "Course not found");
   }
 
+  const fileUrl = getUploadedFileUrl(req.file);
+
+  if (!req.file.public_id || !fileUrl) {
+    return sendResponse(
+      res,
+      500,
+      "Resource upload completed without valid Cloudinary metadata"
+    );
+  }
+
+  // Determine and validate the resource type.
+  const requestedType = req.body.type;
+
+  const resourceType = requestedType
+    ? requestedType
+    : inferResourceType(req.file.originalname);
+
+  if (!Object.values(RESOURCE_TYPES).includes(resourceType)) {
+    return sendResponse(
+      res,
+      400,
+      "Invalid resource type"
+    );
+  }
+
+  const resourceName =
+    req.body.name?.trim() ||
+    req.file.originalname ||
+    "Lesson resource";
+
+  const resourceDescription =
+    req.body.description?.trim() || null;
+
+  // Resources are private by default.
+  // Public delivery must not bypass course enrollment controls.
   const resource = await Resource.create({
     course: course._id,
     lesson: lesson._id,
     uploadedBy: req.user._id,
-    name:
-      req.body.name?.trim() ||
-      req.file.originalname ||
-      "Lesson resource",
-    description:
-      req.body.description?.trim() || null,
-    type: req.body.type || "document",
+
+    name: resourceName,
+    description: resourceDescription,
+
+    type: resourceType,
+
     file: {
       public_id: req.file.public_id,
-      url: req.file.path,
-      size: req.file.size || 0,
+      url: fileUrl,
+      size: req.file.size || req.file.bytes || 0,
       format: req.file.mimetype || null,
     },
-    isPublic:
-      req.body.isPublic === undefined
-        ? true
-        : req.body.isPublic === "true" ||
-          req.body.isPublic === true,
+
+    isPublic: false,
   });
 
-  // The Lesson model stores resource references.
-  await Lesson.findByIdAndUpdate(lesson._id, {
-    $addToSet: {
-      resources: resource._id,
-    },
-  });
+  await Lesson.updateOne(
+    { _id: lesson._id },
+    {
+      $addToSet: {
+        resources: resource._id,
+      },
+    }
+  );
 
   return sendResponse(
     res,

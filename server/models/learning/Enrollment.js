@@ -135,7 +135,7 @@ const enrollmentSchema = new mongoose.Schema(
 
     paymentMode: {
       type: String,
-      enum: ["full", "installments"],
+      enum: ["free", "full", "installments"],
       default: "full",
     },
 

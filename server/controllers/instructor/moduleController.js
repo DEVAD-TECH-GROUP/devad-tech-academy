@@ -25,6 +25,7 @@ const validateAccessStage = (course, value) => {
 
   const installmentsEnabled = course.installments?.enabled === true;
 
+  // Courses without installments only use Stage 1.
   if (!installmentsEnabled && stage !== 1) {
     return {
       valid: false,
@@ -32,16 +33,17 @@ const validateAccessStage = (course, value) => {
     };
   }
 
+  // Installment courses must have at least two installments.
   if (installmentsEnabled) {
     const installmentCount = Number(course.installments?.count);
 
     if (
       !Number.isInteger(installmentCount) ||
-      installmentCount < 1
+      installmentCount < 2
     ) {
       return {
         valid: false,
-        message: "Course installment configuration is invalid",
+        message: "Course must have at least two installments",
       };
     }
 
@@ -126,6 +128,37 @@ export const createModule = asyncHandler(async (req, res) => {
     return sendResponse(res, 400, "Module title is required");
   }
 
+  if (title.trim().length > 100) {
+    return sendResponse(
+      res,
+      400,
+      "Module title cannot exceed 100 characters"
+    );
+  }
+
+  if (
+    description !== undefined &&
+    description !== null &&
+    typeof description !== "string"
+  ) {
+    return sendResponse(
+      res,
+      400,
+      "Module description must be a string"
+    );
+  }
+
+  if (
+    typeof description === "string" &&
+    description.trim().length > 500
+  ) {
+    return sendResponse(
+      res,
+      400,
+      "Module description cannot exceed 500 characters"
+    );
+  }
+
   const stageValidation = validateAccessStage(course, accessStage);
 
   if (!stageValidation.valid) {
@@ -167,12 +200,13 @@ export const createModule = asyncHandler(async (req, res) => {
     description:
       typeof description === "string"
         ? description.trim()
-        : "",
+        : null,
     order: parsedOrder,
     accessStage: stageValidation.value,
     isPublished: isPublished ?? false,
   });
 
+  // Keep course module statistics synchronized.
   await Course.findByIdAndUpdate(courseId, {
     $inc: {
       totalModules: 1,
@@ -278,25 +312,54 @@ export const updateModule = asyncHandler(async (req, res) => {
     accessStage,
   } = req.body;
 
+  // Update title.
   if (title !== undefined) {
-    if (typeof title !== "string" || !title.trim()) {
+    if (
+      typeof title !== "string" ||
+      !title.trim() ||
+      title.trim().length > 100
+    ) {
       return sendResponse(
         res,
         400,
-        "Module title cannot be empty"
+        "Module title must contain 1–100 characters"
       );
     }
 
     module.title = title.trim();
   }
 
+  // Update description.
   if (description !== undefined) {
+    if (
+      description !== null &&
+      typeof description !== "string"
+    ) {
+      return sendResponse(
+        res,
+        400,
+        "Module description must be a string"
+      );
+    }
+
+    if (
+      typeof description === "string" &&
+      description.trim().length > 500
+    ) {
+      return sendResponse(
+        res,
+        400,
+        "Module description cannot exceed 500 characters"
+      );
+    }
+
     module.description =
       typeof description === "string"
         ? description.trim()
-        : "";
+        : null;
   }
 
+  // Update order.
   if (order !== undefined) {
     const parsedOrder = Number(order);
 
@@ -311,6 +374,7 @@ export const updateModule = asyncHandler(async (req, res) => {
     module.order = parsedOrder;
   }
 
+  // Update access stage.
   if (accessStage !== undefined) {
     const stageValidation = validateAccessStage(
       course,
@@ -324,6 +388,7 @@ export const updateModule = asyncHandler(async (req, res) => {
     module.accessStage = stageValidation.value;
   }
 
+  // Update publication status.
   if (isPublished !== undefined) {
     if (typeof isPublished !== "boolean") {
       return sendResponse(
@@ -378,9 +443,7 @@ export const deleteModule = asyncHandler(async (req, res) => {
     return sendResponse(res, 404, "Module not found");
   }
 
-  // Do not destroy course content after students have enrolled.
-  // Their learning records and installment-stage snapshots
-  // must remain consistent.
+  // Protect existing student enrollment records.
   const hasEnrollments = await Enrollment.exists({
     course: courseId,
   });
@@ -389,16 +452,19 @@ export const deleteModule = asyncHandler(async (req, res) => {
     return sendResponse(
       res,
       409,
-      "This module cannot be deleted because students are already enrolled. Archive or unpublish it instead."
+      "This module cannot be deleted because students are already enrolled. Unpublish or archive it instead."
     );
   }
 
-  const lessons = await Lesson.find({
+  // Do not delete a module containing lessons.
+  // Lessons and their resources must be removed through
+  // the appropriate content deletion workflow first.
+  const hasLessons = await Lesson.exists({
     course: courseId,
     module: module._id,
-  }).select("_id");
+  });
 
-  if (lessons.length > 0) {
+  if (hasLessons) {
     return sendResponse(
       res,
       409,
@@ -408,23 +474,23 @@ export const deleteModule = asyncHandler(async (req, res) => {
 
   await Module.deleteOne({
     _id: module._id,
+    course: courseId,
   });
 
-  await Course.findByIdAndUpdate(courseId, {
-    $inc: {
-      totalModules: -1,
-    },
-  });
-
-  await Course.findByIdAndUpdate(courseId, [
+  // Decrement safely without allowing negative totals.
+  await Course.updateOne(
     {
-      $set: {
-        totalModules: {
-          $max: ["$totalModules", 0],
-        },
+      _id: courseId,
+      totalModules: {
+        $gt: 0,
       },
     },
-  ]);
+    {
+      $inc: {
+        totalModules: -1,
+      },
+    }
+  );
 
   return sendResponse(
     res,
@@ -462,6 +528,7 @@ export const reorderModules = asyncHandler(async (req, res) => {
     return sendResponse(res, 404, "Course not found");
   }
 
+  // Validate module IDs.
   const moduleIds = modules.map((item) => item?._id);
 
   const validIds = moduleIds.every((id) =>
@@ -487,14 +554,30 @@ export const reorderModules = asyncHandler(async (req, res) => {
     );
   }
 
+  // Every module belonging to the course must be included.
   const existingModules = await Module.find({
     course: courseId,
-    _id: {
-      $in: moduleIds,
-    },
   }).select("_id");
 
   if (existingModules.length !== modules.length) {
+    return sendResponse(
+      res,
+      400,
+      "You must provide every module belonging to this course"
+    );
+  }
+
+  const existingIds = new Set(
+    existingModules.map((item) => String(item._id))
+  );
+
+  const submittedIds = new Set(moduleIds.map(String));
+
+  const containsAllModules = [...existingIds].every((id) =>
+    submittedIds.has(id)
+  );
+
+  if (!containsAllModules) {
     return sendResponse(
       res,
       400,
@@ -502,24 +585,14 @@ export const reorderModules = asyncHandler(async (req, res) => {
     );
   }
 
+  // Validate order and assign unique sequential positions.
   const bulkOperations = [];
 
   for (let index = 0; index < modules.length; index += 1) {
     const item = modules[index];
 
-    const newOrder =
-      item.order !== undefined
-        ? Number(item.order)
-        : index;
-
-    if (!Number.isInteger(newOrder) || newOrder < 0) {
-      return sendResponse(
-        res,
-        400,
-        "Module order must be a non-negative integer"
-      );
-    }
-
+    // The submitted array order is authoritative.
+    // This avoids duplicate or conflicting order numbers.
     bulkOperations.push({
       updateOne: {
         filter: {
@@ -528,14 +601,16 @@ export const reorderModules = asyncHandler(async (req, res) => {
         },
         update: {
           $set: {
-            order: newOrder,
+            order: index,
           },
         },
       },
     });
   }
 
-  await Module.bulkWrite(bulkOperations);
+  if (bulkOperations.length > 0) {
+    await Module.bulkWrite(bulkOperations);
+  }
 
   const updatedModules = await Module.find({
     course: courseId,
