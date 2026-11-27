@@ -865,6 +865,11 @@ export default function CreateCourse() {
               { value: "beginner", label: "Beginner" },
               { value: "intermediate", label: "Intermediate" },
               { value: "advanced", label: "Advanced" },
+              {
+                value: "beginner-intermediate",
+                label: "Beginner to Intermediate",
+              },
+              { value: "beginner-advanced", label: "Beginner to Advanced" },
             ]}
           />
 
