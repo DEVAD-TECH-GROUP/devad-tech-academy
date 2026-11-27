@@ -87,10 +87,25 @@ const verifyCloudinaryDelivery = (
       return false;
     }
 
-    return (
-      segments[resourceIndex + 1] === "authenticated" &&
-      segments[resourceIndex + 2] === "upload"
-    );
+    // Must use authenticated delivery.
+    if (
+      segments[resourceIndex + 1] !== "authenticated"
+    ) {
+      return false;
+    }
+
+    // Authenticated Cloudinary delivery URLs contain
+    // a signed delivery component.
+    const signature = segments[resourceIndex + 2];
+
+    if (
+      !signature ||
+      !/^s--[a-zA-Z0-9_-]+--$/.test(signature)
+    ) {
+      return false;
+    }
+
+    return true;
   } catch {
     return false;
   }

@@ -28,6 +28,11 @@ export const uploadVideo = (lessonId, formData) =>
   api.post(
     `/instructor/lessons/${lessonId}/upload-video`,
     formData,
+    {
+      headers: {
+        "Content-Type": "multipart/form-data",
+      },
+    }
   );
 
 // UPLOAD lesson resource
@@ -35,4 +40,9 @@ export const uploadLessonResource = (lessonId, formData) =>
   api.post(
     `/instructor/lessons/${lessonId}/upload-resource`,
     formData,
+    {
+      headers: {
+        "Content-Type": "multipart/form-data",
+      },
+    }
   );
