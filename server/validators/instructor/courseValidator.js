@@ -171,7 +171,7 @@ const createCourseSchema = Joi.object({
   description: Joi.string().min(20).max(5000).required(),
   thumbnail: thumbnailSchema.default(null),
   category: Joi.string().hex().length(24).required(),
-  level: Joi.string().valid("beginner", "intermediate", "advanced").default("beginner"),
+  level: Joi.string().valid("beginner", "intermediate", "advanced", "beginner-intermediate", "beginner-advanced").default("beginner"),
   language: Joi.string().default("English"),
   tags: Joi.array().items(Joi.string().trim()).default([]),
   technologies: Joi.array().items(Joi.string().trim()).default([]),
