@@ -478,8 +478,16 @@ export const updateLesson = asyncHandler(async (req, res) => {
 // DELETE LESSON
 // ============================================================
 
+// ============================================================
+// DELETE LESSON
+// ============================================================
+
 export const deleteLesson = asyncHandler(async (req, res) => {
   const { moduleId, id } = req.params;
+
+  // ----------------------------------------------------------
+  // VALIDATE IDS
+  // ----------------------------------------------------------
 
   if (
     !isValidObjectId(moduleId) ||
@@ -491,6 +499,10 @@ export const deleteLesson = asyncHandler(async (req, res) => {
       "Invalid module or lesson ID"
     );
   }
+
+  // ----------------------------------------------------------
+  // VERIFY INSTRUCTOR OWNERSHIP
+  // ----------------------------------------------------------
 
   const result = await getInstructorCourse(
     moduleId,
@@ -507,6 +519,10 @@ export const deleteLesson = asyncHandler(async (req, res) => {
 
   const { course } = result;
 
+  // ----------------------------------------------------------
+  // FIND LESSON
+  // ----------------------------------------------------------
+
   const lesson = await Lesson.findOne({
     _id: id,
     module: moduleId,
@@ -514,10 +530,17 @@ export const deleteLesson = asyncHandler(async (req, res) => {
   });
 
   if (!lesson) {
-    return sendResponse(res, 404, "Lesson not found");
+    return sendResponse(
+      res,
+      404,
+      "Lesson not found"
+    );
   }
 
-  // Preserve historical learning records.
+  // ----------------------------------------------------------
+  // PROTECT HISTORICAL LEARNING RECORDS
+  // ----------------------------------------------------------
+
   const [hasEnrollment, hasProgress] = await Promise.all([
     Enrollment.exists({
       course: course._id,
@@ -536,65 +559,62 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     );
   }
 
-  // Remove resource database records associated with this lesson.
-  // Cloudinary asset cleanup should be handled separately using
-  // the stored public_id, resourceType, and deliveryType.
+  // ----------------------------------------------------------
+  // DELETE ASSOCIATED RESOURCE RECORDS
+  // ----------------------------------------------------------
+
   await Resource.deleteMany({
     lesson: lesson._id,
   });
+
+  // ----------------------------------------------------------
+  // DELETE LESSON
+  // ----------------------------------------------------------
 
   await Lesson.deleteOne({
     _id: lesson._id,
   });
 
-  // Keep module lesson counter accurate.
+  // ----------------------------------------------------------
+  // DECREMENT MODULE LESSON COUNTER SAFELY
+  // ----------------------------------------------------------
+
   await Module.updateOne(
-    { _id: moduleId },
-    [
-      {
-        $set: {
-          totalLessons: {
-            $max: [
-              0,
-              {
-                $subtract: [
-                  { $ifNull: ["$totalLessons", 0] },
-                  1,
-                ],
-              },
-            ],
-          },
-        },
+    {
+      _id: moduleId,
+      totalLessons: { $gt: 0 },
+    },
+    {
+      $inc: {
+        totalLessons: -1,
       },
-    ]
+    }
   );
 
-  // Keep course lesson counter accurate.
+  // ----------------------------------------------------------
+  // DECREMENT COURSE LESSON COUNTER SAFELY
+  // ----------------------------------------------------------
+
   await Course.updateOne(
-    { _id: course._id },
-    [
-      {
-        $set: {
-          totalLessons: {
-            $max: [
-              0,
-              {
-                $subtract: [
-                  { $ifNull: ["$totalLessons", 0] },
-                  1,
-                ],
-              },
-            ],
-          },
-        },
+    {
+      _id: course._id,
+      totalLessons: { $gt: 0 },
+    },
+    {
+      $inc: {
+        totalLessons: -1,
       },
-    ]
+    }
   );
+
+  // ----------------------------------------------------------
+  // SUCCESS RESPONSE
+  // ----------------------------------------------------------
 
   return sendResponse(
     res,
     200,
-    "Lesson and its resource records deleted successfully"
+    "Lesson and its associated resource records deleted successfully"
   );
 });
 
