@@ -5,8 +5,8 @@ import mongoose from "mongoose";
 import Payment from "../../models/payment/Payment.js";
 import Coupon from "../../models/payment/Coupon.js";
 
-import Course from "../../models/learning/Course.js";
-import Module from "../../models/learning/Module.js";
+import Course from "../../models/course/Course.js";
+import Module from "../../models/course/Module.js";
 import Enrollment from "../../models/learning/Enrollment.js";
 
 import Student from "../../models/user/Student.js";
