@@ -268,6 +268,26 @@ const enrollmentSchema = new mongoose.Schema(
       },
     },
 
+// ── Coupon snapshot ─────────────────────────────────
+
+coupon: {
+  type: mongoose.Schema.Types.ObjectId,
+  ref: "Coupon",
+  default: null,
+},
+
+couponCodeSnapshot: {
+  type: String,
+  default: null,
+  uppercase: true,
+  trim: true,
+},
+
+statisticsCountedAt: {
+  type: Date,
+  default: null,
+},
+
     // ── Installment plan snapshot ─────────────────────
 
     installmentPlan: {

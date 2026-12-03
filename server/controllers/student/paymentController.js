@@ -51,30 +51,32 @@ const generatePaymentInvoiceId = () =>
     .slice(0, 8)
     .toUpperCase()}`;
 
-// ------------------------------------------------------------
-// EFFECTIVE COURSE PRICE
-// ------------------------------------------------------------
+const isDuplicateKeyError = (error) =>
+  error?.code === 11000;
+
+const getStudentAccount = async (userId) => {
+  const [student, user] = await Promise.all([
+    Student.findOne({ user: userId }),
+    User.findById(userId).select("firstName lastName email"),
+  ]);
+
+  if (!student || !user) return null;
+
+  return { student, user };
+};
 
 const getEffectiveCoursePrice = (course) => {
   const now = new Date();
 
   const hasActiveDiscount =
     Number(course.discountPrice) > 0 &&
-    (
-      !course.discountExpiry ||
-      new Date(course.discountExpiry) > now
-    );
+    (!course.discountExpiry ||
+      new Date(course.discountExpiry) > now);
 
   return roundMoney(
-    hasActiveDiscount
-      ? course.discountPrice
-      : course.price
+    hasActiveDiscount ? course.discountPrice : course.price
   );
 };
-
-// ------------------------------------------------------------
-// INSTALLMENT CALCULATION
-// ------------------------------------------------------------
 
 const getInstallmentAmount = (
   totalAmount,
@@ -85,34 +87,14 @@ const getInstallmentAmount = (
     totalAmount / totalInstallments
   );
 
-  // The final installment absorbs rounding differences.
   if (installmentNumber === totalInstallments) {
     return roundMoney(
       totalAmount -
-      regularAmount * (totalInstallments - 1)
+        regularAmount * (totalInstallments - 1)
     );
   }
 
   return regularAmount;
-};
-
-// ------------------------------------------------------------
-// STUDENT ACCOUNT
-// ------------------------------------------------------------
-
-const getStudentAccount = async (userId) => {
-  const [student, user] = await Promise.all([
-    Student.findOne({ user: userId }),
-    User.findById(userId).select(
-      "firstName lastName email"
-    ),
-  ]);
-
-  if (!student || !user) {
-    return null;
-  }
-
-  return { student, user };
 };
 
 // ============================================================
@@ -133,9 +115,11 @@ const validateCoupon = async ({
     };
   }
 
-  const code = String(couponCode)
-    .trim()
-    .toUpperCase();
+  const code = String(couponCode).trim().toUpperCase();
+
+  if (!code) {
+    throw new Error("Invalid coupon code.");
+  }
 
   const coupon = await Coupon.findOne({ code });
 
@@ -153,35 +137,27 @@ const validateCoupon = async ({
     new Date(coupon.validFrom) > now ||
     new Date(coupon.validUntil) < now
   ) {
-    throw new Error(
-      "This coupon is outside its validity period."
-    );
+    throw new Error("This coupon is outside its validity period.");
   }
 
-  if (
-    !["all", "course"].includes(coupon.applicableTo)
-  ) {
-    throw new Error(
-      "This coupon cannot be used for course payments."
-    );
+  if (!["all", "course"].includes(coupon.applicableTo)) {
+    throw new Error("This coupon cannot be used for course payments.");
   }
 
   if (
     coupon.applicableCourses?.length &&
     !coupon.applicableCourses.some(
-      (id) =>
-        id.toString() === course._id.toString()
+      (id) => id.toString() === course._id.toString()
     )
   ) {
-    throw new Error(
-      "This coupon is not applicable to this course."
-    );
+    throw new Error("This coupon is not applicable to this course.");
   }
 
-  if (
-    coursePrice <
-    Number(coupon.minimumAmount || 0)
-  ) {
+  if (coupon.currency !== PAYSTACK.CURRENCY) {
+    throw new Error("This coupon uses an unsupported currency.");
+  }
+
+  if (coursePrice < Number(coupon.minimumAmount || 0)) {
     throw new Error(
       `This coupon requires a minimum purchase of ${formatNaira(
         coupon.minimumAmount
@@ -192,45 +168,36 @@ const validateCoupon = async ({
   if (
     coupon.maxUsage !== null &&
     coupon.maxUsage !== undefined &&
-    coupon.totalUsed >= coupon.maxUsage
+    Number(coupon.totalUsed) >= Number(coupon.maxUsage)
   ) {
-    throw new Error(
-      "This coupon has reached its usage limit."
-    );
+    throw new Error("This coupon has reached its usage limit.");
   }
 
-  const alreadyUsed = coupon.usedBy?.some(
-    (entry) =>
-      entry.user?.toString() === userId.toString()
+  // New course redemptions are enrollment-based.
+  const userRedemptions = (coupon.redemptions || []).filter(
+    (entry) => entry.user?.toString() === userId.toString()
   );
 
-  if (alreadyUsed) {
-    throw new Error(
-      "You have already used this coupon."
-    );
-  }
+  // Legacy usage is also respected. A legacy usedBy entry
+  // represents at least one previous use by that user.
+  const legacyUsed = (coupon.usedBy || []).some(
+    (entry) => entry.user?.toString() === userId.toString()
+  );
 
-  const userUsageCount = await Payment.countDocuments({
-    student: userId,
-    coupon: coupon._id,
-    status: PAYMENT_STATUS.SUCCESS,
-  });
+  const usageCount = Math.max(
+    userRedemptions.length,
+    legacyUsed ? 1 : 0
+  );
 
-  if (
-    userUsageCount >=
-    Number(coupon.maxUsagePerUser || 1)
-  ) {
-    throw new Error(
-      "You have reached this coupon's usage limit."
-    );
+  if (usageCount >= Number(coupon.maxUsagePerUser || 1)) {
+    throw new Error("You have reached this coupon's usage limit.");
   }
 
   let discount = 0;
 
   if (coupon.discountType === "percentage") {
     discount =
-      coursePrice *
-      (Number(coupon.discountValue) / 100);
+      coursePrice * (Number(coupon.discountValue) / 100);
   } else {
     discount = Number(coupon.discountValue);
   }
@@ -239,25 +206,17 @@ const validateCoupon = async ({
     coupon.maxDiscount !== null &&
     coupon.maxDiscount !== undefined
   ) {
-    discount = Math.min(
-      discount,
-      Number(coupon.maxDiscount)
-    );
+    discount = Math.min(discount, Number(coupon.maxDiscount));
   }
 
   discount = roundMoney(
-    Math.min(
-      Math.max(discount, 0),
-      coursePrice
-    )
+    Math.min(Math.max(discount, 0), coursePrice)
   );
 
   return {
     coupon,
     discount,
-    finalPrice: roundMoney(
-      coursePrice - discount
-    ),
+    finalPrice: roundMoney(coursePrice - discount),
   };
 };
 
@@ -265,19 +224,17 @@ const validateCoupon = async ({
 // CURRICULUM SNAPSHOT
 // ============================================================
 
-const buildCurriculumSnapshot = async (
-  course,
-  totalStages
-) => {
+const buildCurriculumSnapshot = async (course, totalStages) => {
   const modules = await Module.find({
     course: course._id,
+    isPublished: true,
   })
     .sort({ order: 1, createdAt: 1 })
     .select("_id title order accessStage");
 
   if (!modules.length) {
     throw new Error(
-      "This course has no modules available for enrollment."
+      "This course has no published modules available for enrollment."
     );
   }
 
@@ -298,11 +255,7 @@ const buildCurriculumSnapshot = async (
       modules.map((module) => module.accessStage)
     );
 
-    for (
-      let stage = 1;
-      stage <= totalStages;
-      stage += 1
-    ) {
+    for (let stage = 1; stage <= totalStages; stage += 1) {
       if (!stages.has(stage)) {
         throw new Error(
           `Course curriculum is missing modules for installment stage ${stage}.`
@@ -314,7 +267,6 @@ const buildCurriculumSnapshot = async (
   return {
     version: 1,
     capturedAt: new Date(),
-
     modules: modules.map((module) => ({
       module: module._id,
       title: module.title,
@@ -356,47 +308,68 @@ const createOrGetEnrollment = async ({
       );
     }
 
+    const savedCouponCode =
+      enrollment.couponCodeSnapshot || null;
+
+    const requestedCouponCode = couponCode
+      ? String(couponCode).trim().toUpperCase()
+      : null;
+
+    // The enrollment's original price and coupon are immutable.
+    if (
+      requestedCouponCode &&
+      requestedCouponCode !== savedCouponCode
+    ) {
+      throw new Error(
+        "A coupon cannot be changed after enrollment has been started."
+      );
+    }
+
+    if (!requestedCouponCode && savedCouponCode) {
+      // The saved coupon remains attached to this enrollment.
+    }
+
+    if (requestedCouponCode && !savedCouponCode) {
+      throw new Error(
+        "A coupon cannot be added after enrollment has been started."
+      );
+    }
+
+    if (enrollment.courseAccess?.accessRevoked) {
+      throw new Error(
+        "Access to this enrollment has been revoked. Please contact support."
+      );
+    }
+
     return enrollment;
   }
 
-  const isInstallment =
-    paymentMode === "installments";
+  const isInstallment = paymentMode === "installments";
 
-  // Keep the curriculum stage structure even when
-  // a student chooses to pay the full course price.
-  const totalStages = course.installments?.enabled
-    ? Number(course.installments.count)
-    : 1;
-
-  if (
-    course.installments?.enabled &&
-    (
-      !Number.isInteger(totalStages) ||
-      totalStages < 2
-    )
-  ) {
-    throw new Error(
-      "The course installment configuration is invalid."
-    );
-  }
-
-  if (
-    isInstallment &&
-    !course.installments?.enabled
-  ) {
+  if (isInstallment && !course.installments?.enabled) {
     throw new Error(
       "Installment payment is not available for this course."
     );
   }
 
-  const curriculumSnapshot =
-    await buildCurriculumSnapshot(
-      course,
-      totalStages
-    );
+  const totalStages = course.installments?.enabled
+    ? Number(course.installments.count)
+    : 1;
 
-  const effectivePrice =
-    getEffectiveCoursePrice(course);
+  if (
+    !Number.isInteger(totalStages) ||
+    totalStages < 1 ||
+    (course.installments?.enabled && totalStages < 2)
+  ) {
+    throw new Error("The course installment configuration is invalid.");
+  }
+
+  const curriculumSnapshot = await buildCurriculumSnapshot(
+    course,
+    totalStages
+  );
+
+  const effectivePrice = getEffectiveCoursePrice(course);
 
   const couponResult = await validateCoupon({
     couponCode,
@@ -405,9 +378,7 @@ const createOrGetEnrollment = async ({
     coursePrice: effectivePrice,
   });
 
-  const originalPrice = roundMoney(
-    Number(course.price)
-  );
+  const originalPrice = roundMoney(Number(course.price));
 
   const courseDiscount = roundMoney(
     originalPrice - effectivePrice
@@ -421,7 +392,7 @@ const createOrGetEnrollment = async ({
       )
     : 0;
 
-  enrollment = await Enrollment.create({
+  const enrollmentData = {
     student: studentId,
     course: course._id,
 
@@ -438,40 +409,38 @@ const createOrGetEnrollment = async ({
       finalPrice: couponResult.finalPrice,
     },
 
+    coupon: couponResult.coupon?._id || null,
+    couponCodeSnapshot: couponResult.coupon?.code || null,
+
     installmentPlan: {
       enabled: isInstallment,
-      totalInstallments: isInstallment
-        ? totalStages
-        : 0,
-
+      totalInstallments: isInstallment ? totalStages : 1,
       installmentAmount,
 
-      interval: isInstallment
-        ? course.installments.interval
-        : undefined,
+      ...(isInstallment && {
+        interval: course.installments.interval,
+      }),
 
       paidInstallments: 0,
       paidAmount: 0,
       remainingAmount: couponResult.finalPrice,
+      fullyPaidAt: null,
 
       installments: isInstallment
-        ? Array.from(
-            { length: totalStages },
-            (_, index) => ({
-              number: index + 1,
+        ? Array.from({ length: totalStages }, (_, index) => ({
+            installmentNumber: index + 1,
 
-              amount: getInstallmentAmount(
-                couponResult.finalPrice,
-                totalStages,
-                index + 1
-              ),
+            amount: getInstallmentAmount(
+              couponResult.finalPrice,
+              totalStages,
+              index + 1
+            ),
 
-              dueAt: null,
-              status: "pending",
-              payment: null,
-              paidAt: null,
-            })
-          )
+            dueAt: null,
+            status: "pending",
+            payment: null,
+            paidAt: null,
+          }))
         : [],
     },
 
@@ -483,14 +452,117 @@ const createOrGetEnrollment = async ({
       unlockedPercentage: 0,
       hasFullAccess: false,
       accessRevoked: false,
-      revokedAt: null,
-      reason: null,
+      accessRevokedAt: null,
+      accessRevocationReason: null,
     },
 
     enrolledAt: new Date(),
-  });
+  };
 
-  return enrollment;
+  try {
+    enrollment = await Enrollment.create(enrollmentData);
+    return enrollment;
+  } catch (error) {
+    // A concurrent request may have created the unique
+    // student/course enrollment first.
+    if (!isDuplicateKeyError(error)) {
+      throw error;
+    }
+
+    enrollment = await Enrollment.findOne({
+      student: studentId,
+      course: course._id,
+    });
+
+    if (!enrollment) throw error;
+
+    if (enrollment.paymentMode !== paymentMode) {
+      throw new Error(
+        "You already started enrollment using a different payment option."
+      );
+    }
+
+    const savedCouponCode =
+      enrollment.couponCodeSnapshot || null;
+
+    const requestedCouponCode = couponCode
+      ? String(couponCode).trim().toUpperCase()
+      : null;
+
+    if (
+      requestedCouponCode &&
+      requestedCouponCode !== savedCouponCode
+    ) {
+      throw new Error(
+        "A coupon cannot be changed after enrollment has been started."
+      );
+    }
+
+    return enrollment;
+  }
+};
+
+// ============================================================
+// LINK PAYMENT TO ENROLLMENT
+// ============================================================
+
+const linkPaymentToEnrollment = async ({
+  enrollment,
+  payment,
+}) => {
+  const update = {
+    $set: {
+      payment: enrollment.payment || payment._id,
+    },
+    $addToSet: {
+      payments: payment._id,
+    },
+  };
+
+  if (payment.isInstallment) {
+    const result = await Enrollment.updateOne(
+      {
+        _id: enrollment._id,
+        "installmentPlan.installments": {
+          $elemMatch: {
+            installmentNumber: payment.installmentNumber,
+            status: { $in: ["pending", "overdue"] },
+          },
+        },
+      },
+      {
+        ...update,
+        $set: {
+          ...update.$set,
+          "installmentPlan.installments.$.payment": payment._id,
+        },
+      }
+    );
+
+    if (result.matchedCount === 0) {
+      const refreshed = await Enrollment.findById(enrollment._id);
+
+      const installment =
+        refreshed?.installmentPlan?.installments?.find(
+          (item) =>
+            item.installmentNumber === payment.installmentNumber
+        );
+
+      if (
+        installment?.payment?.toString() !==
+        payment._id.toString()
+      ) {
+        throw new Error(
+          "Could not link the payment to its installment record."
+        );
+      }
+    }
+  } else {
+    await Enrollment.updateOne(
+      { _id: enrollment._id },
+      update
+    );
+  }
 };
 
 // ============================================================
@@ -508,31 +580,17 @@ export const initializeCoursePayment = asyncHandler(
     } = req.body;
 
     if (!mongoose.isValidObjectId(courseId)) {
-      return sendResponse(
-        res,
-        400,
-        "Invalid course ID."
-      );
+      return sendResponse(res, 400, "Invalid course ID.");
     }
 
-    if (
-      !["full", "installments"].includes(paymentMode)
-    ) {
-      return sendResponse(
-        res,
-        400,
-        "Invalid payment option."
-      );
+    if (!["full", "installments"].includes(paymentMode)) {
+      return sendResponse(res, 400, "Invalid payment option.");
     }
 
     const course = await Course.findById(courseId);
 
     if (!course) {
-      return sendResponse(
-        res,
-        404,
-        "Course not found."
-      );
+      return sendResponse(res, 404, "Course not found.");
     }
 
     if (course.status !== "published") {
@@ -543,10 +601,7 @@ export const initializeCoursePayment = asyncHandler(
       );
     }
 
-    if (
-      course.isFree ||
-      Number(course.price) <= 0
-    ) {
+    if (course.isFree || Number(course.price) <= 0) {
       return sendResponse(
         res,
         400,
@@ -565,16 +620,10 @@ export const initializeCoursePayment = asyncHandler(
       );
     }
 
-    const account = await getStudentAccount(
-      req.user._id
-    );
+    const account = await getStudentAccount(req.user._id);
 
     if (!account) {
-      return sendResponse(
-        res,
-        404,
-        "Student account not found."
-      );
+      return sendResponse(res, 404, "Student account not found.");
     }
 
     const { user } = account;
@@ -589,31 +638,45 @@ export const initializeCoursePayment = asyncHandler(
         couponCode,
       });
     } catch (error) {
+      return sendResponse(res, 400, error.message);
+    }
+
+    if (
+      enrollment.paymentStatus === "paid" ||
+      enrollment.courseAccess?.hasFullAccess
+    ) {
       return sendResponse(
         res,
         400,
-        error.message
+        "This course has already been fully paid."
       );
     }
 
-    const isInstallment =
-      paymentMode === "installments";
+    if (enrollment.courseAccess?.accessRevoked) {
+      return sendResponse(
+        res,
+        403,
+        "Access to this enrollment has been revoked."
+      );
+    }
+
+    const isInstallment = paymentMode === "installments";
 
     const installmentNumber = isInstallment
-      ? Number(
-          enrollment.installmentPlan.paidInstallments || 0
-        ) + 1
+      ? Number(enrollment.installmentPlan.paidInstallments || 0) + 1
       : null;
 
     const totalInstallments = isInstallment
-      ? Number(
-          enrollment.installmentPlan.totalInstallments
-        )
+      ? Number(enrollment.installmentPlan.totalInstallments)
       : null;
 
     if (
       isInstallment &&
-      installmentNumber > totalInstallments
+      (
+        !Number.isInteger(installmentNumber) ||
+        installmentNumber < 1 ||
+        installmentNumber > totalInstallments
+      )
     ) {
       return sendResponse(
         res,
@@ -622,8 +685,7 @@ export const initializeCoursePayment = asyncHandler(
       );
     }
 
-    // Prevent duplicate pending transactions for
-    // the same enrollment installment.
+    // Return the existing pending transaction if one exists.
     const pendingQuery = {
       enrollment: enrollment._id,
       student: user._id,
@@ -633,12 +695,12 @@ export const initializeCoursePayment = asyncHandler(
       installmentNumber,
     };
 
-    const existingPendingPayment =
-      await Payment.findOne(pendingQuery);
+    const existingPendingPayment = await Payment.findOne(
+      pendingQuery
+    ).sort({ createdAt: -1 });
 
     if (
-      existingPendingPayment &&
-      existingPendingPayment.metadata?.authorizationUrl
+      existingPendingPayment?.metadata?.authorizationUrl
     ) {
       return sendResponse(
         res,
@@ -651,31 +713,27 @@ export const initializeCoursePayment = asyncHandler(
           accessCode:
             existingPendingPayment.metadata.accessCode,
 
-          reference:
-            existingPendingPayment.gatewayReference,
-
-          paymentId:
-            existingPendingPayment._id,
-
-          amount:
-            existingPendingPayment.finalAmount,
-
+          reference: existingPendingPayment.gatewayReference,
+          paymentId: existingPendingPayment._id,
+          amount: existingPendingPayment.finalAmount,
           currency: PAYSTACK.CURRENCY,
+          paymentMode,
+          installmentNumber,
+          totalInstallments,
         }
       );
     }
 
     const originalPrice = roundMoney(
-      Number(enrollment.priceSnapshot.originalPrice)
+      enrollment.priceSnapshot.originalPrice
     );
 
     const finalCoursePrice = roundMoney(
-      Number(enrollment.priceSnapshot.finalPrice)
+      enrollment.priceSnapshot.finalPrice
     );
 
     let amount;
     let finalAmount;
-    let discountAmount;
 
     if (isInstallment) {
       amount = getInstallmentAmount(
@@ -694,48 +752,24 @@ export const initializeCoursePayment = asyncHandler(
       finalAmount = finalCoursePrice;
     }
 
-    discountAmount = roundMoney(
-      amount - finalAmount
-    );
+    const discountAmount = roundMoney(amount - finalAmount);
 
-    if (finalAmount <= 0) {
-      return sendResponse(
-        res,
-        400,
-        "Invalid payment amount."
-      );
+    if (
+      !Number.isFinite(finalAmount) ||
+      finalAmount <= 0
+    ) {
+      return sendResponse(res, 400, "Invalid payment amount.");
     }
 
     const reference = generatePaymentReference();
     const invoiceId = generatePaymentInvoiceId();
-
-    // Preserve the coupon reference for subsequent
-    // installment payments as well.
-    let paymentCoupon = null;
-
-    if (couponCode) {
-      paymentCoupon = await Coupon.findOne({
-        code: String(couponCode)
-          .trim()
-          .toUpperCase(),
-      }).select("_id");
-    } else {
-      const previousCouponPayment =
-        await Payment.findOne({
-          enrollment: enrollment._id,
-          coupon: { $ne: null },
-        }).select("coupon");
-
-      paymentCoupon =
-        previousCouponPayment?.coupon || null;
-    }
 
     const payment = await Payment.create({
       student: user._id,
       course: course._id,
       enrollment: enrollment._id,
 
-      coupon: paymentCoupon?._id || paymentCoupon || null,
+      coupon: enrollment.coupon || null,
 
       type: PAYMENT_TYPES.COURSE,
 
@@ -761,35 +795,34 @@ export const initializeCoursePayment = asyncHandler(
         paymentMode,
         installmentNumber,
         totalInstallments,
-        couponUsageRecorded: false,
         authorizationUrl: null,
         accessCode: null,
         receiptEmailSent: false,
+        receiptEmailClaimedAt: null,
       },
     });
 
     try {
-      const paystackResponse =
-        await initializePayment({
-          email: user.email,
-          amount: finalAmount,
-          reference,
+      const paystackResponse = await initializePayment({
+        email: user.email,
+        amount: finalAmount,
+        reference,
 
-          metadata: {
-            paymentId: payment._id.toString(),
-            enrollmentId: enrollment._id.toString(),
-            courseId: course._id.toString(),
-            courseTitle: course.title,
-            studentId: user._id.toString(),
-            paymentMode,
-            installmentNumber,
-            totalInstallments,
-            invoiceId,
-          },
+        metadata: {
+          paymentId: payment._id.toString(),
+          enrollmentId: enrollment._id.toString(),
+          courseId: course._id.toString(),
+          courseTitle: course.title,
+          studentId: user._id.toString(),
+          paymentMode,
+          installmentNumber,
+          totalInstallments,
+          invoiceId,
+        },
 
-          callbackUrl:
-            `${process.env.CLIENT_URL}/billing/verify`,
-        });
+        callbackUrl:
+          `${process.env.CLIENT_URL}/billing/verify`,
+      });
 
       const authorization = paystackResponse?.data;
 
@@ -804,56 +837,26 @@ export const initializeCoursePayment = asyncHandler(
 
       payment.metadata = {
         ...payment.metadata,
-
-        authorizationUrl:
-          authorization.authorization_url,
-
-        accessCode:
-          authorization.access_code,
+        authorizationUrl: authorization.authorization_url,
+        accessCode: authorization.access_code || null,
       };
 
-      payment.gatewayResponse =
-        paystackResponse.data;
+      payment.gatewayResponse = paystackResponse.data;
 
       await payment.save();
 
-      enrollment.payment =
-        enrollment.payment || payment._id;
-
-      if (
-        !enrollment.payments.some(
-          (id) =>
-            id.toString() === payment._id.toString()
-        )
-      ) {
-        enrollment.payments.push(payment._id);
-      }
-
-      if (isInstallment) {
-        const installment =
-          enrollment.installmentPlan.installments.find(
-            (item) =>
-              item.number === installmentNumber
-          );
-
-        if (installment) {
-          installment.payment = payment._id;
-        }
-      }
-
-      await enrollment.save();
+      await linkPaymentToEnrollment({
+        enrollment,
+        payment,
+      });
 
       return sendResponse(
         res,
         200,
         "Payment initialized successfully.",
         {
-          authorizationUrl:
-            authorization.authorization_url,
-
-          accessCode:
-            authorization.access_code,
-
+          authorizationUrl: authorization.authorization_url,
+          accessCode: authorization.access_code || null,
           reference,
           paymentId: payment._id,
           invoiceId,
@@ -866,7 +869,8 @@ export const initializeCoursePayment = asyncHandler(
       );
     } catch (error) {
       payment.status = PAYMENT_STATUS.FAILED;
-      payment.failureReason = error.message;
+      payment.failureReason =
+        error?.message || "Payment initialization failed.";
 
       await payment.save();
 
@@ -883,134 +887,133 @@ const applyVerifiedInstallment = async (
   payment,
   enrollment
 ) => {
-  const installmentNumber =
-    Number(payment.installmentNumber);
-
-  const totalInstallments =
-    Number(payment.totalInstallments);
-
-  if (
-    !installmentNumber ||
-    !totalInstallments
-  ) {
+  if (enrollment.paymentMode !== "installments") {
     throw new Error(
-      "Installment payment information is incomplete."
+      "This payment does not match the enrollment payment mode."
     );
   }
 
-  // Installments must be paid in sequence.
-  const expectedPreviousInstallment =
-    installmentNumber - 1;
+  const installmentNumber = Number(payment.installmentNumber);
+  const totalInstallments = Number(payment.totalInstallments);
+
+  if (
+    !Number.isInteger(installmentNumber) ||
+    !Number.isInteger(totalInstallments) ||
+    installmentNumber < 1 ||
+    totalInstallments < 2 ||
+    installmentNumber > totalInstallments ||
+    totalInstallments !==
+      Number(enrollment.installmentPlan.totalInstallments)
+  ) {
+    throw new Error("Installment payment information is invalid.");
+  }
+
+  if (enrollment.courseAccess?.accessRevoked) {
+    throw new Error(
+      "Access to this enrollment has been revoked."
+    );
+  }
+
+  const expectedPreviousInstallment = installmentNumber - 1;
 
   const remainingAmount = Math.max(
     0,
     roundMoney(
       Number(enrollment.installmentPlan.remainingAmount) -
-      Number(payment.finalAmount)
+        Number(payment.finalAmount)
     )
   );
 
   const isFinalInstallment =
     installmentNumber === totalInstallments;
 
-  const wasUnpaid =
-    enrollment.paymentStatus === "unpaid";
+  const now = new Date();
 
   const updatedEnrollment =
     await Enrollment.findOneAndUpdate(
       {
         _id: enrollment._id,
-
+        paymentMode: "installments",
+        "courseAccess.accessRevoked": { $ne: true },
         "installmentPlan.paidInstallments":
           expectedPreviousInstallment,
 
+        installmentPlan: {
+          $exists: true,
+        },
+
         "installmentPlan.installments": {
           $elemMatch: {
-            number: installmentNumber,
-            status: {
-              $in: ["pending", "overdue"],
-            },
+            installmentNumber,
+            status: { $in: ["pending", "overdue"] },
           },
         },
       },
-
       {
         $set: {
-          "installmentPlan.installments.$.status":
-            "paid",
-
-          "installmentPlan.installments.$.paidAt":
-            new Date(),
-
-          "installmentPlan.installments.$.payment":
-            payment._id,
+          "installmentPlan.installments.$.status": "paid",
+          "installmentPlan.installments.$.paidAt": now,
+          "installmentPlan.installments.$.payment": payment._id,
 
           "installmentPlan.remainingAmount":
-            remainingAmount,
+            isFinalInstallment ? 0 : remainingAmount,
 
-          "courseAccess.unlockedStages":
-            installmentNumber,
+          "courseAccess.unlockedStages": installmentNumber,
 
-          "courseAccess.unlockedPercentage":
-            roundMoney(
-              (installmentNumber / totalInstallments) * 100
-            ),
+          "courseAccess.unlockedPercentage": roundMoney(
+            (installmentNumber / totalInstallments) * 100
+          ),
 
-          "courseAccess.hasFullAccess":
-            isFinalInstallment,
+          "courseAccess.hasFullAccess": isFinalInstallment,
 
           paymentStatus: isFinalInstallment
             ? "paid"
             : "partially_paid",
 
           ...(isFinalInstallment && {
-            "installmentPlan.fullyPaidAt":
-              new Date(),
-
-            "installmentPlan.remainingAmount": 0,
+            "installmentPlan.fullyPaidAt": now,
           }),
         },
 
         $inc: {
           "installmentPlan.paidInstallments": 1,
-
           "installmentPlan.paidAmount":
             Number(payment.finalAmount),
         },
       },
-
       { new: true }
     );
 
-  if (!updatedEnrollment) {
-    const currentEnrollment =
-      await Enrollment.findById(enrollment._id);
-
-    const alreadyPaid =
-      currentEnrollment?.installmentPlan?.installments?.some(
-        (item) =>
-          item.number === installmentNumber &&
-          item.status === "paid" &&
-          item.payment?.toString() ===
-            payment._id.toString()
-      );
-
-    if (alreadyPaid) {
-      return {
-        enrollment: currentEnrollment,
-        firstPaymentApplied: false,
-      };
-    }
-
-    throw new Error(
-      "Could not update the installment record. Check the previous installment status."
-    );
+  if (updatedEnrollment) {
+    return {
+      enrollment: updatedEnrollment,
+      firstPaymentApplied: expectedPreviousInstallment === 0,
+    };
   }
 
-  return {
-    enrollment: updatedEnrollment,
-    firstPaymentApplied: wasUnpaid,
-  };
+  // Repeated verification must not increment paid installments again.
+  const currentEnrollment = await Enrollment.findById(
+    enrollment._id
+  );
+
+  const alreadyPaid =
+    currentEnrollment?.installmentPlan?.installments?.some(
+      (item) =>
+        Number(item.installmentNumber) === installmentNumber &&
+        item.status === "paid" &&
+        item.payment?.toString() === payment._id.toString()
+    );
+
+  if (alreadyPaid) {
+    return {
+      enrollment: currentEnrollment,
+      firstPaymentApplied: false,
+    };
+  }
+
+  throw new Error(
+    "Could not apply this installment. The previous installment may not have been paid."
+  );
 };
 
 // ============================================================
@@ -1021,114 +1024,175 @@ const applyVerifiedFullPayment = async (
   payment,
   enrollment
 ) => {
-  const wasUnpaid =
-    enrollment.paymentStatus === "unpaid";
+  if (enrollment.paymentMode !== "full") {
+    throw new Error(
+      "This payment does not match the enrollment payment mode."
+    );
+  }
 
-  const totalStages =
-    Number(enrollment.courseAccess.totalStages || 1);
+  if (enrollment.courseAccess?.accessRevoked) {
+    throw new Error(
+      "Access to this enrollment has been revoked."
+    );
+  }
+
+  const totalStages = Math.max(
+    1,
+    Number(enrollment.courseAccess?.totalStages || 1)
+  );
+
+  const now = new Date();
 
   const updatedEnrollment =
     await Enrollment.findOneAndUpdate(
       {
         _id: enrollment._id,
-        paymentStatus: {
-          $ne: "paid",
-        },
-        "courseAccess.hasFullAccess": false,
+        paymentMode: "full",
+        "courseAccess.accessRevoked": { $ne: true },
+        paymentStatus: { $ne: "paid" },
+        "courseAccess.hasFullAccess": { $ne: true },
       },
-
       {
         $set: {
           paymentStatus: "paid",
 
-          "courseAccess.unlockedStages":
-            totalStages,
-
+          "courseAccess.unlockedStages": totalStages,
           "courseAccess.unlockedPercentage": 100,
-
           "courseAccess.hasFullAccess": true,
 
           "installmentPlan.paidAmount":
             Number(payment.finalAmount),
 
           "installmentPlan.remainingAmount": 0,
-
-          "installmentPlan.fullyPaidAt":
-            new Date(),
+          "installmentPlan.fullyPaidAt": now,
         },
       },
-
       { new: true }
     );
 
-  if (!updatedEnrollment) {
-    const currentEnrollment =
-      await Enrollment.findById(enrollment._id);
-
-    if (currentEnrollment?.paymentStatus === "paid") {
-      return {
-        enrollment: currentEnrollment,
-        firstPaymentApplied: false,
-      };
-    }
-
-    throw new Error(
-      "Could not update the full payment enrollment."
-    );
+  if (updatedEnrollment) {
+    return {
+      enrollment: updatedEnrollment,
+      firstPaymentApplied: true,
+    };
   }
 
-  return {
-    enrollment: updatedEnrollment,
-    firstPaymentApplied: wasUnpaid,
-  };
+  const currentEnrollment = await Enrollment.findById(
+    enrollment._id
+  );
+
+  if (
+    currentEnrollment?.paymentStatus === "paid" &&
+    currentEnrollment?.courseAccess?.hasFullAccess
+  ) {
+    return {
+      enrollment: currentEnrollment,
+      firstPaymentApplied: false,
+    };
+  }
+
+  throw new Error(
+    "Could not update the full payment enrollment."
+  );
 };
 
 // ============================================================
-// RECORD COUPON USAGE
+// COUNT ENROLLMENT STATISTICS ONCE
 // ============================================================
 
-const recordCouponUsage = async (payment) => {
-  if (!payment.coupon) return;
-
-  // Claim this payment's coupon usage only once.
-  const claimedPayment =
-    await Payment.findOneAndUpdate(
-      {
-        _id: payment._id,
-        "metadata.couponUsageRecorded": {
-          $ne: true,
-        },
+const countEnrollmentStatisticsOnce = async (enrollment) => {
+  const claimed = await Enrollment.findOneAndUpdate(
+    {
+      _id: enrollment._id,
+      statisticsCountedAt: null,
+    },
+    {
+      $set: {
+        statisticsCountedAt: new Date(),
       },
+    },
+    { new: true }
+  );
 
-      {
-        $set: {
-          "metadata.couponUsageRecorded": true,
-        },
-      },
+  if (!claimed) return false;
 
-      { new: true }
-    );
+  await Promise.all([
+    Course.updateOne(
+      { _id: enrollment.course },
+      { $inc: { totalStudents: 1 } }
+    ),
 
-  if (!claimedPayment) return;
+    Student.updateOne(
+      { user: enrollment.student },
+      { $inc: { totalCoursesEnrolled: 1 } }
+    ),
+  ]);
+
+  return true;
+};
+
+// ============================================================
+// RECORD COUPON REDEMPTION ONCE PER ENROLLMENT
+// ============================================================
+
+const recordCouponRedemption = async (enrollment) => {
+  if (!enrollment.coupon) return;
 
   const coupon = await Coupon.findById(
-    payment.coupon
+    enrollment.coupon
+  ).select(
+    "_id maxUsage maxUsagePerUser totalUsed redemptions usedBy"
   );
 
-  if (!coupon) return;
+  if (!coupon) {
+    console.error(
+      "Coupon redemption failed: coupon no longer exists."
+    );
+    return;
+  }
 
-  const alreadyUsed = coupon.usedBy?.some(
+  // Idempotency: this enrollment must only redeem once.
+  const alreadyRedeemed = coupon.redemptions?.some(
     (entry) =>
-      entry.user?.toString() ===
-      payment.student.toString()
+      entry.enrollment?.toString() ===
+      enrollment._id.toString()
   );
 
-  if (alreadyUsed) return;
+  if (alreadyRedeemed) return;
+
+  const legacyUserUsage = coupon.usedBy?.some(
+    (entry) =>
+      entry.user?.toString() === enrollment.student.toString()
+  );
+
+  const existingUserRedemptions = (
+    coupon.redemptions || []
+  ).filter(
+    (entry) =>
+      entry.user?.toString() === enrollment.student.toString()
+  ).length;
+
+  const userUsageCount = Math.max(
+    existingUserRedemptions,
+    legacyUserUsage ? 1 : 0
+  );
+
+  const maxUsagePerUser = Number(
+    coupon.maxUsagePerUser || 1
+  );
+
+  if (userUsageCount >= maxUsagePerUser) {
+    console.error(
+      "Coupon redemption limit reached after payment verification.",
+      enrollment._id.toString()
+    );
+    return;
+  }
 
   const filter = {
     _id: coupon._id,
-    "usedBy.user": {
-      $ne: payment.student,
+    "redemptions.enrollment": {
+      $ne: enrollment._id,
     },
   };
 
@@ -1137,36 +1201,112 @@ const recordCouponUsage = async (payment) => {
     coupon.maxUsage !== undefined
   ) {
     filter.totalUsed = {
-      $lt: coupon.maxUsage,
+      $lt: Number(coupon.maxUsage),
     };
   }
 
-  await Coupon.updateOne(
-    filter,
-
-    {
-      $inc: {
-        totalUsed: 1,
+  // Enforce the per-user limit atomically against current
+  // redemption records, not the earlier in-memory snapshot.
+  filter.$expr = {
+    $lt: [
+      {
+        $size: {
+          $filter: {
+            input: { $ifNull: ["$redemptions", []] },
+            as: "redemption",
+            cond: {
+              $eq: [
+                "$$redemption.user",
+                enrollment.student,
+              ],
+            },
+          },
+        },
       },
+      maxUsagePerUser,
+    ],
+  };
 
+  const result = await Coupon.updateOne(
+    filter,
+    {
+      $inc: { totalUsed: 1 },
       $push: {
-        usedBy: {
-          user: payment.student,
+        redemptions: {
+          enrollment: enrollment._id,
+          user: enrollment.student,
+          discountAmount: Number(
+            enrollment.priceSnapshot?.couponDiscount || 0
+          ),
           usedAt: new Date(),
         },
       },
     }
   );
+
+  if (result.modifiedCount === 0) {
+    // Another verification may have recorded it first.
+    const refreshed = await Coupon.findOne({
+      _id: coupon._id,
+      "redemptions.enrollment": enrollment._id,
+    }).select("_id");
+
+    if (!refreshed) {
+      console.error(
+        "Coupon redemption was not recorded. Check coupon usage limits.",
+        enrollment._id.toString()
+      );
+    }
+  }
 };
 
 // ============================================================
 // SEND PAYMENT RECEIPT
 // ============================================================
 
-const sendPaymentReceipt = async (payment, user, course) => {
-  if (payment.metadata?.receiptEmailSent) {
+const sendPaymentReceipt = async (
+  payment,
+  user,
+  course
+) => {
+  const currentPayment = await Payment.findById(
+    payment._id
+  ).select("metadata");
+
+  if (currentPayment?.metadata?.receiptEmailSent) {
     return;
   }
+
+  // Claim the email send. A stale claim can be retried after
+  // five minutes if the process crashed before completing.
+  const fiveMinutesAgo = new Date(
+    Date.now() - 5 * 60 * 1000
+  );
+
+  const claimed = await Payment.findOneAndUpdate(
+    {
+      _id: payment._id,
+      "metadata.receiptEmailSent": { $ne: true },
+      $or: [
+        {
+          "metadata.receiptEmailClaimedAt": null,
+        },
+        {
+          "metadata.receiptEmailClaimedAt": {
+            $lt: fiveMinutesAgo,
+          },
+        },
+      ],
+    },
+    {
+      $set: {
+        "metadata.receiptEmailClaimedAt": new Date(),
+      },
+    },
+    { new: true }
+  );
+
+  if (!claimed) return;
 
   const installmentLabel = payment.isInstallment
     ? `Installment ${payment.installmentNumber} of ${payment.totalInstallments}`
@@ -1203,6 +1343,9 @@ const sendPaymentReceipt = async (payment, user, course) => {
       $set: {
         "metadata.receiptEmailSent": true,
       },
+      $unset: {
+        "metadata.receiptEmailClaimedAt": 1,
+      },
     }
   );
 };
@@ -1216,7 +1359,10 @@ export const verifyCoursePayment = asyncHandler(
   async (req, res) => {
     const { reference } = req.body;
 
-    if (!reference) {
+    if (
+      typeof reference !== "string" ||
+      !reference.trim()
+    ) {
       return sendResponse(
         res,
         400,
@@ -1225,7 +1371,7 @@ export const verifyCoursePayment = asyncHandler(
     }
 
     const payment = await Payment.findOne({
-      gatewayReference: reference,
+      gatewayReference: reference.trim(),
       student: req.user._id,
       type: PAYMENT_TYPES.COURSE,
     });
@@ -1238,8 +1384,17 @@ export const verifyCoursePayment = asyncHandler(
       );
     }
 
-    const enrollment =
-      await Enrollment.findById(payment.enrollment);
+    if (payment.gateway !== "paystack") {
+      return sendResponse(
+        res,
+        400,
+        "Unsupported payment gateway."
+      );
+    }
+
+    const enrollment = await Enrollment.findById(
+      payment.enrollment
+    );
 
     if (!enrollment) {
       return sendResponse(
@@ -1249,9 +1404,7 @@ export const verifyCoursePayment = asyncHandler(
       );
     }
 
-    const account = await getStudentAccount(
-      req.user._id
-    );
+    const account = await getStudentAccount(req.user._id);
 
     if (!account) {
       return sendResponse(
@@ -1261,17 +1414,16 @@ export const verifyCoursePayment = asyncHandler(
       );
     }
 
-    const { student, user } = account;
+    const { user } = account;
 
     // --------------------------------------------------------
     // VERIFY WITH PAYSTACK
     // --------------------------------------------------------
 
-    if (
-      payment.status !== PAYMENT_STATUS.SUCCESS
-    ) {
-      const verification =
-        await verifyPayment(reference);
+    if (payment.status !== PAYMENT_STATUS.SUCCESS) {
+      const verification = await verifyPayment(
+        payment.gatewayReference
+      );
 
       const transaction = verification?.data;
 
@@ -1283,17 +1435,17 @@ export const verifyCoursePayment = asyncHandler(
         );
       }
 
-      if (transaction.status !== "success") {
-        const transactionStatus =
-          String(transaction.status || "").toLowerCase();
+      const transactionStatus = String(
+        transaction.status || ""
+      ).toLowerCase();
 
+      if (transactionStatus !== "success") {
         if (
           ["failed", "abandoned"].includes(
             transactionStatus
           )
         ) {
           payment.status = PAYMENT_STATUS.FAILED;
-
           payment.failureReason =
             transaction.gateway_response ||
             "Payment was not successful.";
@@ -1306,15 +1458,14 @@ export const verifyCoursePayment = asyncHandler(
           400,
           "Payment has not been confirmed as successful.",
           {
-            paymentStatus: transaction.status,
-            reference,
+            paymentStatus: transactionStatus,
+            reference: payment.gatewayReference,
           }
         );
       }
 
       if (
-        transaction.reference !==
-        payment.gatewayReference
+        transaction.reference !== payment.gatewayReference
       ) {
         return sendResponse(
           res,
@@ -1350,6 +1501,9 @@ export const verifyCoursePayment = asyncHandler(
         );
       }
 
+      // Persist verified gateway success before applying access.
+      // If access application fails, the next verification call
+      // will retry the enrollment update without charging again.
       payment.status = PAYMENT_STATUS.SUCCESS;
 
       payment.paidAt = transaction.paid_at
@@ -1357,14 +1511,16 @@ export const verifyCoursePayment = asyncHandler(
         : new Date();
 
       payment.verifiedAt = new Date();
-
       payment.gatewayResponse = transaction;
+
+      payment.remainingRefundableAmount =
+        Number(payment.finalAmount);
 
       await payment.save();
     }
 
     // --------------------------------------------------------
-    // UPDATE ENROLLMENT ACCESS
+    // APPLY ENROLLMENT ACCESS
     // --------------------------------------------------------
 
     let result;
@@ -1392,48 +1548,37 @@ export const verifyCoursePayment = asyncHandler(
     }
 
     // --------------------------------------------------------
-    // UPDATE ENROLLMENT STATISTICS ON FIRST PAYMENT ONLY
-    // --------------------------------------------------------
-
-    if (result.firstPaymentApplied) {
-      await Promise.all([
-        Course.updateOne(
-          { _id: enrollment.course },
-
-          {
-            $inc: {
-              totalStudents: 1,
-            },
-          }
-        ),
-
-        Student.updateOne(
-          { _id: student._id },
-
-          {
-            $inc: {
-              totalCoursesEnrolled: 1,
-            },
-          }
-        ),
-      ]);
-    }
-
-    // --------------------------------------------------------
-    // RECORD COUPON USAGE
+    // STATISTICS
     // --------------------------------------------------------
 
     try {
-      await recordCouponUsage(payment);
+      await countEnrollmentStatisticsOnce(
+        updatedEnrollment
+      );
+    } catch (statisticsError) {
+      console.error(
+        "Enrollment statistics update failed:",
+        statisticsError.message
+      );
+    }
+
+    // --------------------------------------------------------
+    // COUPON REDEMPTION
+    // --------------------------------------------------------
+
+    try {
+      await recordCouponRedemption(
+        updatedEnrollment
+      );
     } catch (couponError) {
       console.error(
-        "Coupon usage recording failed:",
+        "Coupon redemption recording failed:",
         couponError.message
       );
     }
 
     // --------------------------------------------------------
-    // SEND RECEIPT
+    // RECEIPT
     // --------------------------------------------------------
 
     const course = await Course.findById(
@@ -1457,23 +1602,23 @@ export const verifyCoursePayment = asyncHandler(
     // RESPONSE
     // --------------------------------------------------------
 
-    const refreshedPayment =
-      await Payment.findById(payment._id)
-        .populate("course", "title slug")
-        .populate("enrollment");
+    const [refreshedPayment, refreshedEnrollment] =
+      await Promise.all([
+        Payment.findById(payment._id)
+          .populate("course", "title slug")
+          .populate("enrollment"),
+
+        Enrollment.findById(enrollment._id),
+      ]);
 
     return sendResponse(
       res,
       200,
       "Payment verified successfully.",
-
       {
         payment: refreshedPayment,
-
-        enrollment: updatedEnrollment,
-
-        courseAccess:
-          updatedEnrollment.courseAccess,
+        enrollment: refreshedEnrollment,
+        courseAccess: refreshedEnrollment?.courseAccess,
       }
     );
   }
@@ -1492,10 +1637,7 @@ export const getPaymentHistory = asyncHandler(
     );
 
     const limit = Math.min(
-      Math.max(
-        Number(req.query.limit) || 10,
-        1
-      ),
+      Math.max(Number(req.query.limit) || 10, 1),
       100
     );
 
@@ -1506,10 +1648,7 @@ export const getPaymentHistory = asyncHandler(
 
     const [payments, total] = await Promise.all([
       Payment.find(filter)
-        .populate(
-          "course",
-          "title slug thumbnail"
-        )
+        .populate("course", "title slug thumbnail")
         .populate(
           "enrollment",
           "paymentMode paymentStatus"
@@ -1525,10 +1664,8 @@ export const getPaymentHistory = asyncHandler(
       res,
       200,
       "Payment history retrieved successfully.",
-
       {
         payments,
-
         pagination: {
           page,
           limit,
@@ -1579,46 +1716,31 @@ export const getReceipt = asyncHandler(
       res,
       200,
       "Payment receipt retrieved successfully.",
-
       {
         receipt: {
           invoiceId: payment.invoiceId,
-
-          reference:
-            payment.gatewayReference,
-
+          reference: payment.gatewayReference,
           course: payment.course,
 
           paymentMode: payment.isInstallment
             ? "installments"
             : "full",
 
-          installmentNumber:
-            payment.installmentNumber,
-
-          totalInstallments:
-            payment.totalInstallments,
+          installmentNumber: payment.installmentNumber,
+          totalInstallments: payment.totalInstallments,
 
           amount: payment.amount,
-
-          discountAmount:
-            payment.discountAmount,
-
-          amountPaid:
-            payment.finalAmount,
+          discountAmount: payment.discountAmount,
+          amountPaid: payment.finalAmount,
 
           currency: payment.currency,
-
           gateway: payment.gateway,
 
           paidAt: payment.paidAt,
-
           verifiedAt: payment.verifiedAt,
-
           status: payment.status,
         },
       }
     );
   }
 );
-

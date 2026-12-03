@@ -1,4 +1,5 @@
 import Course from "../../models/course/Course.js";
+import Module from "../../models/course/Module.js";
 import Enrollment from "../../models/learning/Enrollment.js";
 import Student from "../../models/user/Student.js";
 import Payment from "../../models/payment/Payment.js";
@@ -78,53 +79,255 @@ export const getCourse = asyncHandler(async (req, res) => {
   sendResponse(res, 200, "Course retrieved", { course, isEnrolled: !!enrollment, enrollment });
 });
 
+
+
 export const enrollCourse = asyncHandler(async (req, res) => {
-  const course = await Course.findById(req.params.id);
-  if (!course) return sendResponse(res, 404, "Course not found");
+  const course = await Course.findById(req.params.id)
+    .populate("instructor", "firstName lastName");
+
+  if (!course) {
+    return sendResponse(res, 404, "Course not found");
+  }
+
+  if (course.status !== "published") {
+    return sendResponse(
+      res,
+      400,
+      "This course is not available for enrollment."
+    );
+  }
+
+  // This endpoint is exclusively for free courses.
+  // Paid courses must use the Paystack payment flow.
+  if (
+    !course.isFree ||
+    Number(course.price) !== 0
+  ) {
+    return sendResponse(
+      res,
+      400,
+      "This is a paid course. Please use the payment enrollment process."
+    );
+  }
 
   const existing = await Enrollment.findOne({
     student: req.user._id,
-    course: req.params.id,
+    course: course._id,
   });
 
-  if (existing) return sendResponse(res, 400, "Already enrolled");
+  if (existing) {
+    return sendResponse(
+      res,
+      409,
+      "You already have an enrollment record for this course.",
+      { enrollment: existing }
+    );
+  }
 
-  const enrollment = await Enrollment.create({
-    student: req.user._id,
-    course: req.params.id,
-    enrolledAt: new Date(),
+  const student = await Student.findOne({
+    user: req.user._id,
   });
 
-  await Course.findByIdAndUpdate(req.params.id, {
-    $inc: { totalStudents: 1 },
-  });
+  if (!student) {
+    return sendResponse(
+      res,
+      404,
+      "Student account not found."
+    );
+  }
 
-  await Student.findOneAndUpdate(
-    { user: req.user._id },
-    { $inc: { totalCoursesEnrolled: 1 } }
+  // Free courses do not have installment stages.
+  const modules = await Module.find({
+    course: course._id,
+    isPublished: true,
+  })
+    .sort({ order: 1, createdAt: 1 })
+    .select("_id title order accessStage");
+
+  if (!modules.length) {
+    return sendResponse(
+      res,
+      400,
+      "This course has no published modules available for enrollment."
+    );
+  }
+
+  // All modules in a free course must belong to stage 1.
+  const invalidModule = modules.find(
+    (module) =>
+      !Number.isInteger(module.accessStage) ||
+      module.accessStage !== 1
   );
 
-  await createNotification({
-    recipientId: req.user._id,
-    type: NOTIFICATION_TYPES.COURSE,
-    title: "Enrolled! 🎉",
-    message: `You've enrolled in "${course.title}"`,
-    actionUrl: `/courses/${course._id}`,
-  });
+  if (invalidModule) {
+    return sendResponse(
+      res,
+      400,
+      `Module "${invalidModule.title}" has an invalid access stage for a free course.`
+    );
+  }
 
-  await sendEmail({
-    to: req.user.email,
-    subject: EMAIL_SUBJECTS.ENROLLMENT_CONFIRM,
-    htmlContent: enrollmentConfirmTemplate({
-      firstName: req.user.firstName,
-      courseName: course.title,
-      instructorName: "Instructor",
-      courseUrl: `${process.env.CLIENT_URL}/courses/${course._id}`,
-    }),
-  });
+  const now = new Date();
 
-  sendResponse(res, 201, "Enrolled successfully", enrollment);
+  const enrollmentData = {
+    student: req.user._id,
+    course: course._id,
+
+    status: "active",
+    paymentMode: "free",
+    paymentStatus: "paid",
+
+    priceSnapshot: {
+      currency: "NGN",
+      originalPrice: 0,
+      courseDiscount: 0,
+      referralDiscount: 0,
+      couponDiscount: 0,
+      finalPrice: 0,
+    },
+
+    coupon: null,
+    couponCodeSnapshot: null,
+
+    installmentPlan: {
+      enabled: false,
+      totalInstallments: 1,
+      installmentAmount: 0,
+
+      paidInstallments: 0,
+      paidAmount: 0,
+      remainingAmount: 0,
+      fullyPaidAt: now,
+
+      installments: [],
+    },
+
+    curriculumSnapshot: {
+      version: 1,
+      capturedAt: now,
+
+      modules: modules.map((module) => ({
+        module: module._id,
+        title: module.title,
+        order: module.order,
+        accessStage: 1,
+      })),
+    },
+
+    courseAccess: {
+      totalStages: 1,
+      unlockedStages: 1,
+      unlockedPercentage: 100,
+      hasFullAccess: true,
+
+      accessRevoked: false,
+      accessRevokedAt: null,
+      accessRevocationReason: null,
+    },
+
+    statisticsCountedAt: now,
+    enrolledAt: now,
+  };
+
+  let enrollment;
+
+  try {
+    enrollment = await Enrollment.create(enrollmentData);
+  } catch (error) {
+    // Protect against two simultaneous enrollment requests.
+    if (error?.code === 11000) {
+      const duplicate = await Enrollment.findOne({
+        student: req.user._id,
+        course: course._id,
+      });
+
+      return sendResponse(
+        res,
+        409,
+        "You already have an enrollment record for this course.",
+        { enrollment: duplicate }
+      );
+    }
+
+    throw error;
+  }
+
+  // Update enrollment statistics after successfully creating
+  // the enrollment.
+  try {
+    await Promise.all([
+      Course.updateOne(
+        { _id: course._id },
+        {
+          $inc: {
+            totalStudents: 1,
+          },
+        }
+      ),
+
+      Student.updateOne(
+        { _id: student._id },
+        {
+          $inc: {
+            totalCoursesEnrolled: 1,
+          },
+        }
+      ),
+    ]);
+  } catch (statisticsError) {
+    console.error(
+      "Free enrollment statistics update failed:",
+      statisticsError.message
+    );
+  }
+
+  // Notifications and emails must not undo a valid enrollment.
+  try {
+    await createNotification({
+      recipientId: req.user._id,
+      type: NOTIFICATION_TYPES.COURSE,
+      title: "Enrolled! 🎉",
+      message: `You've enrolled in "${course.title}"`,
+      actionUrl: `/courses/${course._id}`,
+    });
+  } catch (notificationError) {
+    console.error(
+      "Free enrollment notification failed:",
+      notificationError.message
+    );
+  }
+
+  try {
+    await sendEmail({
+      to: req.user.email,
+      subject: EMAIL_SUBJECTS.ENROLLMENT_CONFIRM,
+      htmlContent: enrollmentConfirmTemplate({
+        firstName: req.user.firstName,
+        courseName: course.title,
+        instructorName: course.instructor
+          ? `${course.instructor.firstName || ""} ${
+              course.instructor.lastName || ""
+            }`.trim()
+          : "DEVAD Academy",
+        courseUrl: `${process.env.CLIENT_URL}/courses/${course._id}`,
+      }),
+    });
+  } catch (emailError) {
+    console.error(
+      "Free enrollment confirmation email failed:",
+      emailError.message
+    );
+  }
+
+  return sendResponse(
+    res,
+    201,
+    "Enrolled successfully.",
+    { enrollment }
+  );
 });
+
+
 
 export const addToWishlist = asyncHandler(async (req, res) => {
   await Student.findOneAndUpdate(
