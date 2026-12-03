@@ -1,15 +1,23 @@
 import { useEffect, useMemo, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
+
 import {
   getCourse,
   enrollCourse,
   addToWishlist,
 } from "../../../services/student/courseService";
+
 import { initializeCoursePayment } from "../../../services/student/paymentService";
+
 import { toast } from "react-hot-toast";
+
 import Badge from "../../../components/common/Badge";
 import ProgressBar from "../../../components/common/ProgressBar";
 import { SkeletonCard } from "../../../components/common/Skeleton";
+
+// ------------------------------------------------------------
+// HELPERS
+// ------------------------------------------------------------
 
 const formatNaira = (amount) =>
   `₦${Number(amount || 0).toLocaleString("en-NG", {
@@ -19,6 +27,16 @@ const formatNaira = (amount) =>
 
 const getResponseData = (response) =>
   response?.data?.data ?? response?.data ?? {};
+
+const getCourseThumbnail = (course) => {
+  const thumbnail = course?.thumbnail;
+
+  if (!thumbnail || thumbnail.isActive === false) {
+    return "";
+  }
+
+  return thumbnail.image?.url || "";
+};
 
 const getEffectivePrice = (course) => {
   const discountActive =
@@ -40,6 +58,10 @@ const getPaymentStatusLabel = (status) => {
   return labels[status] || "Payment status unavailable";
 };
 
+// ------------------------------------------------------------
+// COMPONENT
+// ------------------------------------------------------------
+
 export default function CourseDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -52,7 +74,10 @@ export default function CourseDetail() {
 
   const [paymentMode, setPaymentMode] = useState("full");
   const [couponCode, setCouponCode] = useState("");
-  const [expanded, setExpanded] = useState(null);
+
+  // ----------------------------------------------------------
+  // LOAD COURSE
+  // ----------------------------------------------------------
 
   useEffect(() => {
     let mounted = true;
@@ -68,11 +93,14 @@ export default function CourseDetail() {
       .catch((error) => {
         if (mounted) {
           toast.error(error.response?.data?.message || "Course not found");
+
           setData(null);
         }
       })
       .finally(() => {
-        if (mounted) setLoading(false);
+        if (mounted) {
+          setLoading(false);
+        }
       });
 
     return () => {
@@ -80,8 +108,14 @@ export default function CourseDetail() {
     };
   }, [id]);
 
+  // ----------------------------------------------------------
+  // COURSE DATA
+  // ----------------------------------------------------------
+
   const course = data?.course;
   const enrollment = data?.enrollment || null;
+
+  const thumbnailUrl = getCourseThumbnail(course);
 
   const isEnrolled = Boolean(data?.isEnrolled || enrollment);
 
@@ -96,8 +130,6 @@ export default function CourseDetail() {
   const totalInstallments = Number(course?.installments?.count || 0);
 
   const savedPaymentMode = enrollment?.paymentMode;
-
-  const currentPaymentMode = enrollment ? savedPaymentMode : paymentMode;
 
   const paidAmount = Number(enrollment?.installmentPlan?.paidAmount || 0);
 
@@ -121,10 +153,15 @@ export default function CourseDetail() {
 
   const accessRevoked = Boolean(access.accessRevoked);
 
-  const canContinueLearning =
-    isEnrolled &&
-    !accessRevoked &&
-    (isFree || hasFullAccess || Number(access.unlockedStages) > 0);
+  const courseDiscountActive =
+    Number(course?.discountPrice) > 0 &&
+    (!course?.discountExpiry || new Date(course.discountExpiry) > new Date());
+
+  const courseProgress = Number(enrollment?.progress || 0);
+
+  // ----------------------------------------------------------
+  // FREE ENROLLMENT
+  // ----------------------------------------------------------
 
   const handleFreeEnrollment = async () => {
     if (!isFree || enrolling) return;
@@ -137,6 +174,7 @@ export default function CourseDetail() {
       toast.success("You have enrolled successfully!");
 
       const response = await getCourse(id);
+
       setData(getResponseData(response));
     } catch (error) {
       toast.error(error.response?.data?.message || "Free enrollment failed.");
@@ -145,13 +183,20 @@ export default function CourseDetail() {
     }
   };
 
-  const handlePayment = async () => {
-    if (paying || isFree || accessRevoked) return;
+  // ----------------------------------------------------------
+  // PAYMENT INITIALIZATION
+  // ----------------------------------------------------------
 
-    const selectedMode = enrollment ? enrollment.paymentMode : paymentMode;
+  const handlePayment = async () => {
+    if (paying || isFree || accessRevoked) {
+      return;
+    }
+
+    const selectedMode = enrollment ? savedPaymentMode : paymentMode;
 
     if (selectedMode === "installments" && !installmentEnabled && !enrollment) {
       toast.error("Installment payment is unavailable.");
+
       return;
     }
 
@@ -183,9 +228,14 @@ export default function CourseDetail() {
           error.message ||
           "Could not initialize payment.",
       );
+
       setPaying(false);
     }
   };
+
+  // ----------------------------------------------------------
+  // WISHLIST
+  // ----------------------------------------------------------
 
   const handleWishlist = async () => {
     if (wishlisting) return;
@@ -194,6 +244,7 @@ export default function CourseDetail() {
 
     try {
       await addToWishlist(id);
+
       toast.success("Course added to your wishlist.");
     } catch (error) {
       toast.error(
@@ -204,14 +255,23 @@ export default function CourseDetail() {
     }
   };
 
+  // ----------------------------------------------------------
+  // CONTINUE LEARNING
+  // ----------------------------------------------------------
+
   const handleContinue = () => {
     if (course?.firstLesson) {
       navigate(`/student/courses/${id}/lesson/${course.firstLesson}`);
+
       return;
     }
 
     navigate(`/student/courses/${id}`);
   };
+
+  // ----------------------------------------------------------
+  // LOADING
+  // ----------------------------------------------------------
 
   if (loading) {
     return (
@@ -223,10 +283,15 @@ export default function CourseDetail() {
     );
   }
 
+  // ----------------------------------------------------------
+  // NOT FOUND
+  // ----------------------------------------------------------
+
   if (!data || !course) {
     return (
       <div className="bg-surface border border-border rounded-2xl p-8 text-center">
         <p className="text-sm text-muted">This course could not be found.</p>
+
         <button
           onClick={() => navigate("/student/courses")}
           className="mt-4 text-sm font-semibold text-accent"
@@ -237,20 +302,19 @@ export default function CourseDetail() {
     );
   }
 
-  const courseDiscountActive =
-    Number(course.discountPrice) > 0 &&
-    (!course.discountExpiry || new Date(course.discountExpiry) > new Date());
-
-  const courseProgress = Number(enrollment?.progress || 0);
+  // ----------------------------------------------------------
+  // RENDER
+  // ----------------------------------------------------------
 
   return (
     <div className="space-y-5 fi">
       {/* COURSE OVERVIEW */}
+
       <section className="bg-surface border border-border rounded-2xl overflow-hidden">
         <div className="h-44 sm:h-56 bg-accentDim relative flex items-center justify-center">
-          {course.thumbnail ? (
+          {thumbnailUrl ? (
             <img
-              src={course.thumbnail}
+              src={thumbnailUrl}
               alt={course.title}
               className="w-full h-full object-cover"
             />
@@ -268,9 +332,11 @@ export default function CourseDetail() {
         <div className="p-5">
           <div className="flex flex-wrap gap-2 mb-3">
             {course.level && <Badge variant="accent">{course.level}</Badge>}
+
             {course.category?.name && (
               <Badge variant="green">{course.category.name}</Badge>
             )}
+
             {installmentEnabled && (
               <Badge variant="default">Installments available</Badge>
             )}
@@ -284,7 +350,9 @@ export default function CourseDetail() {
 
           <div className="flex flex-wrap gap-4 mt-4 text-xs text-muted">
             <span>👥 {course.totalStudents || 0} students</span>
+
             <span>★ {course.averageRating || "New"}</span>
+
             {course.duration && <span>◷ {course.duration}</span>}
           </div>
 
@@ -297,6 +365,7 @@ export default function CourseDetail() {
                   <p className="text-xl font-bold text-text">
                     {formatNaira(effectivePrice)}
                   </p>
+
                   {courseDiscountActive && (
                     <p className="text-xs text-muted line-through">
                       {formatNaira(course.price)}
@@ -320,6 +389,7 @@ export default function CourseDetail() {
       </section>
 
       {/* ENROLLED STUDENT PAYMENT AND ACCESS */}
+
       {isEnrolled && (
         <section className="bg-surface border border-border rounded-2xl p-5">
           <div className="flex items-center justify-between gap-3 mb-4">
@@ -341,6 +411,7 @@ export default function CourseDetail() {
           <div className="grid grid-cols-2 gap-3 mb-4">
             <div className="bg-background rounded-xl p-3">
               <p className="text-xs text-muted mb-1">Payment option</p>
+
               <p className="text-sm font-semibold text-text capitalize">
                 {savedPaymentMode || "Not specified"}
               </p>
@@ -348,6 +419,7 @@ export default function CourseDetail() {
 
             <div className="bg-background rounded-xl p-3">
               <p className="text-xs text-muted mb-1">Amount paid</p>
+
               <p className="text-sm font-semibold text-text">
                 {formatNaira(paidAmount)}
               </p>
@@ -358,6 +430,7 @@ export default function CourseDetail() {
             <div className="space-y-3 mb-4">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-muted">Installments completed</span>
+
                 <span className="font-semibold text-text">
                   {paidInstallments} of{" "}
                   {enrollment.installmentPlan?.totalInstallments ||
@@ -377,6 +450,7 @@ export default function CourseDetail() {
 
               <div className="flex items-center justify-between text-xs">
                 <span className="text-muted">Remaining balance</span>
+
                 <span className="font-bold text-text">
                   {formatNaira(remainingAmount)}
                 </span>
@@ -387,6 +461,7 @@ export default function CourseDetail() {
           <div className="mb-4">
             <div className="flex items-center justify-between text-xs mb-2">
               <span className="text-muted">Learning progress</span>
+
               <span className="font-semibold text-text">{courseProgress}%</span>
             </div>
 
@@ -395,6 +470,7 @@ export default function CourseDetail() {
 
           <div className="bg-background rounded-xl p-3 mb-4">
             <p className="text-xs text-muted mb-1">Course access</p>
+
             <p className="text-sm font-semibold text-text">
               {access.hasFullAccess
                 ? "Full course access"
@@ -402,6 +478,7 @@ export default function CourseDetail() {
                     access.totalStages || 1
                   } stages unlocked`}
             </p>
+
             {!access.hasFullAccess && (
               <p className="text-xs text-muted mt-1">
                 Your next stage becomes available after the next installment is
@@ -415,6 +492,7 @@ export default function CourseDetail() {
               <p className="text-sm font-semibold text-red-500">
                 Course access is currently restricted.
               </p>
+
               <p className="text-xs text-muted mt-1">
                 Please contact academy support for assistance.
               </p>
@@ -446,6 +524,7 @@ export default function CourseDetail() {
       )}
 
       {/* NEW ENROLLMENT / PAYMENT OPTIONS */}
+
       {!isEnrolled && (
         <section className="bg-surface border border-border rounded-2xl p-5">
           <h2 className="dsp text-sm font-bold text-text mb-1">
@@ -469,6 +548,8 @@ export default function CourseDetail() {
           ) : (
             <>
               <div className="space-y-3">
+                {/* FULL PAYMENT */}
+
                 <button
                   type="button"
                   onClick={() => setPaymentMode("full")}
@@ -483,6 +564,7 @@ export default function CourseDetail() {
                       <p className="text-sm font-semibold text-text">
                         Pay in full
                       </p>
+
                       <p className="text-xs text-muted mt-1">
                         Pay once and unlock all course stages after
                         verification.
@@ -503,6 +585,8 @@ export default function CourseDetail() {
                   </p>
                 </button>
 
+                {/* INSTALLMENT PAYMENT */}
+
                 {installmentEnabled && (
                   <button
                     type="button"
@@ -518,6 +602,7 @@ export default function CourseDetail() {
                         <p className="text-sm font-semibold text-text">
                           Pay in installments
                         </p>
+
                         <p className="text-xs text-muted mt-1">
                           Pay in {totalInstallments} stages and unlock course
                           content progressively.
@@ -538,6 +623,7 @@ export default function CourseDetail() {
                         Math.round((effectivePrice / totalInstallments) * 100) /
                           100,
                       )}
+
                       <span className="text-xs text-muted font-normal">
                         {" "}
                         approximately per installment
@@ -551,6 +637,8 @@ export default function CourseDetail() {
                   </button>
                 )}
               </div>
+
+              {/* COUPON */}
 
               <div className="mt-4">
                 <label className="block text-xs font-semibold text-text mb-2">
@@ -566,11 +654,14 @@ export default function CourseDetail() {
                   placeholder="Enter coupon code"
                   className="w-full bg-background border border-border rounded-xl px-4 py-3 text-sm text-text outline-none focus:border-accent"
                 />
+
                 <p className="text-xs text-muted mt-1">
                   Any valid discount will be applied when payment is
                   initialized.
                 </p>
               </div>
+
+              {/* PAYMENT BUTTON */}
 
               <button
                 onClick={handlePayment}
@@ -598,6 +689,7 @@ export default function CourseDetail() {
       )}
 
       {/* INSTRUCTOR */}
+
       <section className="bg-surface border border-border rounded-2xl p-4">
         <h2 className="dsp text-sm font-bold text-text mb-3">Instructor</h2>
 
@@ -610,12 +702,14 @@ export default function CourseDetail() {
             <p className="text-sm font-semibold text-text">
               {course.instructor?.firstName} {course.instructor?.lastName}
             </p>
+
             <p className="text-xs text-muted">{course.instructor?.headline}</p>
           </div>
         </div>
       </section>
 
       {/* REVIEWS */}
+
       {data.reviews?.length > 0 && (
         <section className="bg-surface border border-border rounded-2xl p-4">
           <h2 className="dsp text-sm font-bold text-text mb-3">

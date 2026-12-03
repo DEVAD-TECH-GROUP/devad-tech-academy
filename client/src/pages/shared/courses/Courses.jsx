@@ -16,21 +16,8 @@ import FeaturedCourses from "../sections/coursesSections/featured";
 /**
  * Safely get the category name.
  *
- * API may return:
- *
- * category: {
- *   _id,
- *   name,
- *   description,
- *   icon,
- *   color,
- *   slug,
- *   ...
- * }
- *
- * OR:
- *
- * category: "Software Development"
+ * Supports either a populated category object
+ * or a plain category string.
  */
 const getCategoryName = (category) => {
   if (!category) {
@@ -48,10 +35,7 @@ const getCategoryName = (category) => {
  * Safely convert a value into a renderable string.
  */
 const getText = (value) => {
-  if (
-    value === null ||
-    value === undefined
-  ) {
+  if (value === null || value === undefined) {
     return "";
   }
 
@@ -64,21 +48,9 @@ const getText = (value) => {
 
 /**
  * Get the MongoDB course ID.
- *
- * IMPORTANT:
- * This is what is used for the course detail URL.
- *
- * Primary:
- *   course._id
- *
- * Fallback:
- *   course.id
  */
 const getCourseId = (course) => {
-  if (
-    !course ||
-    typeof course !== "object"
-  ) {
+  if (!course || typeof course !== "object") {
     return "";
   }
 
@@ -86,23 +58,41 @@ const getCourseId = (course) => {
 };
 
 /**
- * Normalize a course before giving it to UI components.
+ * Get the actual thumbnail image URL.
  *
- * The populated category object is preserved
- * as categoryData, while category itself becomes
- * a simple string.
+ * Course.thumbnail references a CourseThumbnail document.
+ *
+ * Populated structure:
+ * course.thumbnail.image.url
+ *
+ * The string fallback supports older API responses
+ * that may still return a direct image URL.
+ */
+const getCourseThumbnailUrl = (thumbnail) => {
+  if (!thumbnail) {
+    return "";
+  }
+
+  if (typeof thumbnail === "string") {
+    return thumbnail;
+  }
+
+  return thumbnail?.image?.url || "";
+};
+
+/**
+ * Normalize a course before passing it to UI components.
+ *
+ * The populated category object is preserved as categoryData.
+ * The populated thumbnail object is preserved as thumbnailData.
+ * thumbnailUrl contains the actual image URL.
  */
 const normalizeCourseForCard = (course) => {
-  if (
-    !course ||
-    typeof course !== "object"
-  ) {
+  if (!course || typeof course !== "object") {
     return course;
   }
 
-  const categoryName =
-    getCategoryName(course.category);
-
+  const categoryName = getCategoryName(course.category);
   const courseId = getCourseId(course);
 
   return {
@@ -114,9 +104,8 @@ const normalizeCourseForCard = (course) => {
     id: courseId,
 
     /*
-     * Safe string for components that render:
-     *
-     * {course.category}
+     * Safe category string for components
+     * that render {course.category}.
      */
     category: categoryName,
 
@@ -124,31 +113,34 @@ const normalizeCourseForCard = (course) => {
      * Preserve the original populated category.
      */
     categoryData:
-      course.category &&
-      typeof course.category === "object"
+      course.category && typeof course.category === "object"
         ? course.category
         : null,
+
+    /*
+     * Preserve the original populated thumbnail.
+     */
+    thumbnailData:
+      course.thumbnail && typeof course.thumbnail === "object"
+        ? course.thumbnail
+        : null,
+
+    /*
+     * Actual thumbnail image URL.
+     */
+    thumbnailUrl: getCourseThumbnailUrl(course.thumbnail),
 
     /*
      * Safe renderable text.
      */
     title: getText(course.title),
-
-    subtitle: getText(
-      course.subtitle
-    ),
-
-    description: getText(
-      course.description
-    ),
-
+    subtitle: getText(course.subtitle),
+    description: getText(course.description),
     level: getText(course.level),
   };
 };
 
-export default function CoursesPage({
-  onNavigate,
-}) {
+export default function CoursesPage({ onNavigate }) {
   const navigate = useNavigate();
 
   /*
@@ -157,12 +149,7 @@ export default function CoursesPage({
   |--------------------------------------------------------------------------
   */
 
-  const {
-    courses = [],
-    loading,
-    error,
-    refetch,
-  } = useCourses();
+  const { courses = [], loading, error, refetch } = useCourses();
 
   /*
   |--------------------------------------------------------------------------
@@ -170,17 +157,10 @@ export default function CoursesPage({
   |--------------------------------------------------------------------------
   */
 
-  const [search, setSearch] =
-    useState("");
-
-  const [category, setCategory] =
-    useState("All");
-
-  const [level, setLevel] =
-    useState("All");
-
-  const [priceMax, setPriceMax] =
-    useState(400000);
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState("All");
+  const [level, setLevel] = useState("All");
+  const [priceMax, setPriceMax] = useState(400000);
 
   /*
   |--------------------------------------------------------------------------
@@ -189,9 +169,7 @@ export default function CoursesPage({
   */
 
   const safeCourses = useMemo(() => {
-    return Array.isArray(courses)
-      ? courses
-      : [];
+    return Array.isArray(courses) ? courses : [];
   }, [courses]);
 
   /*
@@ -199,62 +177,33 @@ export default function CoursesPage({
   | Course Navigation
   |--------------------------------------------------------------------------
   |
-  | ALL course detail navigation uses:
+  | All course detail navigation uses:
   |
   | /courses/:id
   |
-  | Example:
-  |
-  | /courses/68d123456789abcdef123456
-  |
-  | NOT:
-  |
-  | /courses/full-stack-development
-  |
-  | NOT:
-  |
-  | /courses/software-development
-  |
-  | NOT:
-  |
-  | /courses/course-name
-  |
   */
 
-  const handleCourseNavigation = (
-    courseOrId,
-    courseData = null
-  ) => {
+  const handleCourseNavigation = (courseOrId, courseData = null) => {
+    let courseId = "";
+
     /*
-     * Support both:
-     *
+     * Support:
      * handleCourseNavigation(course)
      *
      * and:
-     *
      * handleCourseNavigation(courseId, course)
-     *
      */
-
-    let courseId = "";
-
-    if (
-      typeof courseOrId === "object" &&
-      courseOrId !== null
-    ) {
-      courseId =
-        getCourseId(courseOrId);
-
+    if (typeof courseOrId === "object" && courseOrId !== null) {
+      courseId = getCourseId(courseOrId);
       courseData = courseOrId;
     } else {
-      courseId =
-        courseOrId || "";
+      courseId = courseOrId || "";
     }
 
     if (!courseId) {
       console.error(
         "Cannot navigate to course: missing course ID",
-        courseData || courseOrId
+        courseData || courseOrId,
       );
 
       return;
@@ -263,24 +212,15 @@ export default function CoursesPage({
     /*
      * Parent navigation handler, if supplied.
      */
-    if (
-      typeof onNavigate ===
-      "function"
-    ) {
-      onNavigate(
-        courseId,
-        courseData
-      );
-
+    if (typeof onNavigate === "function") {
+      onNavigate(courseId, courseData);
       return;
     }
 
     /*
      * Default navigation.
      */
-    navigate(
-      `/courses/${courseId}`
-    );
+    navigate(`/courses/${courseId}`);
   };
 
   /*
@@ -291,17 +231,10 @@ export default function CoursesPage({
 
   const categories = useMemo(() => {
     const names = safeCourses
-      .map((course) =>
-        getCategoryName(
-          course?.category
-        )
-      )
+      .map((course) => getCategoryName(course?.category))
       .filter(Boolean);
 
-    return [
-      "All",
-      ...new Set(names),
-    ];
+    return ["All", ...new Set(names)];
   }, [safeCourses]);
 
   /*
@@ -325,138 +258,85 @@ export default function CoursesPage({
   */
 
   const filtered = useMemo(() => {
-    const normalizedSearch =
-      search.trim().toLowerCase();
+    const normalizedSearch = search.trim().toLowerCase();
 
-    return safeCourses.filter(
-      (course) => {
-        /*
-        |--------------------------------------------------------------------
-        | Title
-        |--------------------------------------------------------------------
-        */
+    return safeCourses.filter((course) => {
+      /*
+      |--------------------------------------------------------------------
+      | Title
+      |--------------------------------------------------------------------
+      */
 
-        const title = getText(
-          course?.title
-        );
+      const title = getText(course?.title);
 
-        /*
-        |--------------------------------------------------------------------
-        | Subtitle / Description
-        |--------------------------------------------------------------------
-        */
+      /*
+      |--------------------------------------------------------------------
+      | Subtitle / Description
+      |--------------------------------------------------------------------
+      */
 
-        const subtitle =
-          getText(
-            course?.subtitle
-          ) ||
-          getText(
-            course?.description
-          );
+      const subtitle =
+        getText(course?.subtitle) || getText(course?.description);
 
-        /*
-        |--------------------------------------------------------------------
-        | Category
-        |--------------------------------------------------------------------
-        */
+      /*
+      |--------------------------------------------------------------------
+      | Category
+      |--------------------------------------------------------------------
+      */
 
-        const courseCategory =
-          getCategoryName(
-            course?.category
-          );
+      const courseCategory = getCategoryName(course?.category);
 
-        /*
-        |--------------------------------------------------------------------
-        | Level
-        |--------------------------------------------------------------------
-        */
+      /*
+      |--------------------------------------------------------------------
+      | Level
+      |--------------------------------------------------------------------
+      */
 
-        const courseLevel =
-          getText(
-            course?.level
-          );
+      const courseLevel = getText(course?.level);
 
-        /*
-        |--------------------------------------------------------------------
-        | Search
-        |--------------------------------------------------------------------
-        */
+      /*
+      |--------------------------------------------------------------------
+      | Search
+      |--------------------------------------------------------------------
+      */
 
-        const matchSearch =
-          !normalizedSearch ||
-          title
-            .toLowerCase()
-            .includes(
-              normalizedSearch
-            ) ||
-          subtitle
-            .toLowerCase()
-            .includes(
-              normalizedSearch
-            ) ||
-          courseCategory
-            .toLowerCase()
-            .includes(
-              normalizedSearch
-            );
+      const matchSearch =
+        !normalizedSearch ||
+        title.toLowerCase().includes(normalizedSearch) ||
+        subtitle.toLowerCase().includes(normalizedSearch) ||
+        courseCategory.toLowerCase().includes(normalizedSearch);
 
-        /*
-        |--------------------------------------------------------------------
-        | Category Filter
-        |--------------------------------------------------------------------
-        */
+      /*
+      |--------------------------------------------------------------------
+      | Category Filter
+      |--------------------------------------------------------------------
+      */
 
-        const matchCategory =
-          category === "All" ||
-          courseCategory ===
-            category;
+      const matchCategory = category === "All" || courseCategory === category;
 
-        /*
-        |--------------------------------------------------------------------
-        | Level Filter
-        |--------------------------------------------------------------------
-        */
+      /*
+      |--------------------------------------------------------------------
+      | Level Filter
+      |--------------------------------------------------------------------
+      */
 
-        const matchLevel =
-          level === "All" ||
-          courseLevel === level;
+      const matchLevel = level === "All" || courseLevel === level;
 
-        /*
-        |--------------------------------------------------------------------
-        | Price Filter
-        |--------------------------------------------------------------------
-        */
+      /*
+      |--------------------------------------------------------------------
+      | Price Filter
+      |--------------------------------------------------------------------
+      */
 
-        const numericPrice =
-          Number(
-            course?.price ?? 0
-          );
+      const numericPrice = Number(course?.price ?? 0);
 
-        const safePrice =
-          Number.isFinite(
-            numericPrice
-          )
-            ? numericPrice
-            : 0;
+      const safePrice = Number.isFinite(numericPrice) ? numericPrice : 0;
 
-        const matchPrice =
-          safePrice <= priceMax;
+      const matchPrice = safePrice <= priceMax;
 
-        return (
-          matchSearch &&
-          matchCategory &&
-          matchLevel &&
-          matchPrice
-        );
-      }
-    );
-  }, [
-    safeCourses,
-    search,
-    category,
-    level,
-    priceMax,
-  ]);
+      return matchSearch && matchCategory && matchLevel && matchPrice;
+    });
+  }, [safeCourses, search, category, level, priceMax]);
 
   /*
   |--------------------------------------------------------------------------
@@ -464,12 +344,9 @@ export default function CoursesPage({
   |--------------------------------------------------------------------------
   */
 
-  const normalizedFilteredCourses =
-    useMemo(() => {
-      return filtered.map(
-        normalizeCourseForCard
-      );
-    }, [filtered]);
+  const normalizedFilteredCourses = useMemo(() => {
+    return filtered.map(normalizeCourseForCard);
+  }, [filtered]);
 
   /*
   |--------------------------------------------------------------------------
@@ -477,12 +354,9 @@ export default function CoursesPage({
   |--------------------------------------------------------------------------
   */
 
-  const normalizedFeaturedCourses =
-    useMemo(() => {
-      return safeCourses.map(
-        normalizeCourseForCard
-      );
-    }, [safeCourses]);
+  const normalizedFeaturedCourses = useMemo(() => {
+    return safeCourses.map(normalizeCourseForCard);
+  }, [safeCourses]);
 
   /*
   |--------------------------------------------------------------------------
@@ -507,9 +381,7 @@ export default function CoursesPage({
             "
           />
 
-          <p className="text-slate-400">
-            Loading courses...
-          </p>
+          <p className="text-slate-400">Loading courses...</p>
         </div>
       </div>
     );
@@ -525,19 +397,14 @@ export default function CoursesPage({
     const errorMessage =
       typeof error === "string"
         ? error
-        : error?.message ||
-          "Something went wrong while loading courses.";
+        : error?.message || "Something went wrong while loading courses.";
 
     return (
       <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center px-6">
         <div className="text-center max-w-md">
-          <h2 className="text-xl font-semibold mb-2">
-            Unable to load courses
-          </h2>
+          <h2 className="text-xl font-semibold mb-2">Unable to load courses</h2>
 
-          <p className="text-slate-400 mb-6">
-            {errorMessage}
-          </p>
+          <p className="text-slate-400 mb-6">{errorMessage}</p>
 
           <button
             type="button"
@@ -567,9 +434,7 @@ export default function CoursesPage({
 
   return (
     <div className="min-h-screen bg-slate-950 text-white pt-10">
-      {/* ---------------------------------------------------------------- */}
       {/* HERO */}
-      {/* ---------------------------------------------------------------- */}
 
       <CoursesHero
         search={search}
@@ -584,33 +449,21 @@ export default function CoursesPage({
         levels={levels}
       />
 
-      {/* ---------------------------------------------------------------- */}
       {/* COURSE GRID */}
-      {/* ---------------------------------------------------------------- */}
 
       <CourseGrid
-        filtered={
-          normalizedFilteredCourses
-        }
+        filtered={normalizedFilteredCourses}
         categories={categories}
         category={category}
         setCategory={setCategory}
-        onNavigate={
-          handleCourseNavigation
-        }
+        onNavigate={handleCourseNavigation}
       />
 
-      {/* ---------------------------------------------------------------- */}
       {/* FEATURED COURSES */}
-      {/* ---------------------------------------------------------------- */}
 
       <FeaturedCourses
-        courses={
-          normalizedFeaturedCourses
-        }
-        onNavigate={
-          handleCourseNavigation
-        }
+        courses={normalizedFeaturedCourses}
+        onNavigate={handleCourseNavigation}
       />
     </div>
   );

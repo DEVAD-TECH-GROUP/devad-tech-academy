@@ -2,12 +2,10 @@ import { useNavigate } from "react-router-dom";
 import { fmt } from "../../../../components/ui/courseUi/fmt";
 
 /**
- * Safely get the category name regardless of API shape.
+ * Safely get category name.
  */
 const getCategoryName = (category) => {
-  if (!category) {
-    return "";
-  }
+  if (!category) return "";
 
   if (typeof category === "object") {
     return category.name || "";
@@ -17,7 +15,7 @@ const getCategoryName = (category) => {
 };
 
 /**
- * Safely get the category color.
+ * Safely get category color.
  */
 const getCategoryColor = (category) => {
   if (!category || typeof category !== "object") {
@@ -28,10 +26,7 @@ const getCategoryColor = (category) => {
 };
 
 /**
- * Get the MongoDB course ID.
- *
- * IMPORTANT:
- * Course detail navigation must use the MongoDB _id.
+ * Get MongoDB course ID.
  */
 const getCourseId = (course) => {
   if (!course || typeof course !== "object") {
@@ -42,17 +37,26 @@ const getCourseId = (course) => {
 };
 
 /**
+ * Get thumbnail URL from populated CourseThumbnail.
+ */
+const getCourseThumbnailUrl = (thumbnail) => {
+  if (!thumbnail) return "";
+
+  if (typeof thumbnail === "string") {
+    return thumbnail;
+  }
+
+  return thumbnail?.image?.url || "";
+};
+
+/**
  * Category icon.
  */
 const getCategoryIcon = (category) => {
   const categoryName = getCategoryName(category);
-
   const iconClass = "w-6 h-6 text-violet-400";
 
   switch (categoryName) {
-    /*
-     * SOFTWARE DEVELOPMENT
-     */
     case "Development":
     case "Software Development":
     case "Web Development":
@@ -73,9 +77,6 @@ const getCategoryIcon = (category) => {
         </svg>
       );
 
-    /*
-     * DESIGN
-     */
     case "Design":
     case "UI/UX Design":
     case "UI/UX":
@@ -95,9 +96,6 @@ const getCategoryIcon = (category) => {
         </svg>
       );
 
-    /*
-     * AI / DATA
-     */
     case "AI & Data":
     case "AI/ML":
     case "Artificial Intelligence":
@@ -120,9 +118,6 @@ const getCategoryIcon = (category) => {
         </svg>
       );
 
-    /*
-     * CYBERSECURITY
-     */
     case "Cybersecurity":
     case "Cyber Security":
       return (
@@ -138,7 +133,6 @@ const getCategoryIcon = (category) => {
             strokeLinejoin="round"
             d="M12 3l7 3v5c0 4.5-2.9 8.5-7 10-4.1-1.5-7-5.5-7-10V6l7-3z"
           />
-
           <path
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -147,9 +141,6 @@ const getCategoryIcon = (category) => {
         </svg>
       );
 
-    /*
-     * EMBEDDED / IOT / ROBOTICS
-     */
     case "Embedded Systems":
     case "Embedded System":
     case "IoT":
@@ -163,31 +154,16 @@ const getCategoryIcon = (category) => {
           stroke="currentColor"
           strokeWidth={2}
         >
-          <rect
-            x="6"
-            y="6"
-            width="12"
-            height="12"
-            rx="2"
-          />
-
+          <rect x="6" y="6" width="12" height="12" rx="2" />
           <path
             strokeLinecap="round"
             strokeLinejoin="round"
             d="M9 1v3m6-3v3M9 20v3m6-3v3M20 9h3m-3 6h3M1 9h3m-3 6h3"
           />
-
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M9 9h6v6H9z"
-          />
+          <path strokeLinecap="round" strokeLinejoin="round" d="M9 9h6v6H9z" />
         </svg>
       );
 
-    /*
-     * MOBILE
-     */
     case "Mobile App Development":
     case "Mobile Development":
       return (
@@ -198,25 +174,11 @@ const getCategoryIcon = (category) => {
           stroke="currentColor"
           strokeWidth={2}
         >
-          <rect
-            x="6"
-            y="2"
-            width="12"
-            height="20"
-            rx="2"
-          />
-
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M10 18h4"
-          />
+          <rect x="6" y="2" width="12" height="20" rx="2" />
+          <path strokeLinecap="round" strokeLinejoin="round" d="M10 18h4" />
         </svg>
       );
 
-    /*
-     * DEFAULT
-     */
     default:
       return (
         <svg
@@ -237,7 +199,7 @@ const getCategoryIcon = (category) => {
 };
 
 /**
- * Safely format the course price.
+ * Format course price.
  */
 const getCoursePrice = (price) => {
   const numericPrice = Number(price);
@@ -249,51 +211,29 @@ const getCoursePrice = (price) => {
   return fmt(numericPrice);
 };
 
-export default function FeaturedCourses({
-  courses = [],
-  onNavigate,
-}) {
+export default function FeaturedCourses({ courses = [], onNavigate }) {
   const navigate = useNavigate();
 
-  /*
-   * Always guarantee that we are working with an array.
-   */
-  const safeCourses = Array.isArray(courses)
-    ? courses
-    : [];
+  const safeCourses = Array.isArray(courses) ? courses : [];
 
-  /*
-   * First three courses are displayed as featured.
-   */
   const featuredCourses = safeCourses.slice(0, 3);
 
-  /*
+  /**
    * Navigate using MongoDB course ID.
    */
   const handleCourseNavigation = (course) => {
     const courseId = getCourseId(course);
 
     if (!courseId) {
-      console.error(
-        "Cannot navigate to course: missing course ID",
-        course
-      );
-
+      console.error("Cannot navigate to course: missing course ID", course);
       return;
     }
 
-    /*
-     * If parent supplied a navigation handler,
-     * use it.
-     */
     if (typeof onNavigate === "function") {
       onNavigate(courseId, course);
       return;
     }
 
-    /*
-     * Default navigation.
-     */
     navigate(`/courses/${courseId}`);
   };
 
@@ -305,9 +245,7 @@ export default function FeaturedCourses({
           Most Popular
         </span>
 
-        <h2 className="text-3xl font-black mt-2">
-          Featured Programs
-        </h2>
+        <h2 className="text-3xl font-black mt-2">Featured Programs</h2>
       </div>
 
       {/* COURSES */}
@@ -318,67 +256,54 @@ export default function FeaturedCourses({
       ) : (
         <div className="grid md:grid-cols-3 gap-8">
           {featuredCourses.map((course) => {
-            /*
-             * Get MongoDB ID.
-             */
-            const courseId =
-              getCourseId(course);
+            const courseId = getCourseId(course);
 
-            /*
-             * Category information.
-             */
-            const categoryName =
-              getCategoryName(
-                course?.category
-              );
+            const categoryName = getCategoryName(course?.category);
 
-            const categoryColor =
-              getCategoryColor(
-                course?.category
-              );
+            const categoryColor = getCategoryColor(course?.category);
 
-            const categoryStyle =
-              categoryColor
-                ? {
-                    borderColor: `${categoryColor}30`,
-                    backgroundColor: `${categoryColor}10`,
-                  }
-                : undefined;
+            const thumbnailUrl = getCourseThumbnailUrl(course?.thumbnail);
+
+            const categoryStyle = categoryColor
+              ? {
+                  borderColor: `${categoryColor}30`,
+                  backgroundColor: `${categoryColor}10`,
+                }
+              : undefined;
 
             return (
-              <div
-                key={
-                  courseId ||
-                  course?.slug ||
-                  course?.title
-                }
-                onClick={() => {
-                  if (courseId) {
-                    handleCourseNavigation(
-                      course
-                    );
-                  }
-                }}
-                className={`cursor-pointer group relative bg-gradient-to-br from-slate-900 to-slate-900/50 border border-slate-800 rounded-2xl p-6 hover:border-violet-500/50 transition-all flex flex-col justify-between ${
-                  courseId
-                    ? ""
-                    : "cursor-default"
+              <button
+                key={courseId || course?.slug || course?.title}
+                type="button"
+                disabled={!courseId}
+                onClick={() => handleCourseNavigation(course)}
+                className={`text-left group relative bg-gradient-to-br from-slate-900 to-slate-900/50 border border-slate-800 rounded-2xl p-6 hover:border-violet-500/50 transition-all flex flex-col justify-between ${
+                  courseId ? "cursor-pointer" : "cursor-not-allowed opacity-60"
                 }`}
               >
-                {/* COURSE CONTENT */}
-                <div>
+                <div className="w-full">
+                  {/* THUMBNAIL */}
+                  {thumbnailUrl && (
+                    <div className="mb-5 overflow-hidden rounded-xl aspect-video bg-slate-800">
+                      <img
+                        src={thumbnailUrl}
+                        alt={course?.title || "Course thumbnail"}
+                        loading="lazy"
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        onError={(event) => {
+                          event.currentTarget.style.display = "none";
+                        }}
+                      />
+                    </div>
+                  )}
+
                   {/* CATEGORY ICON */}
                   <div
                     className="w-12 h-12 rounded-xl bg-violet-600/10 border border-violet-500/10 flex items-center justify-center mb-5 group-hover:scale-105 transition-transform duration-300"
                     style={categoryStyle}
-                    title={
-                      categoryName ||
-                      "Course"
-                    }
+                    title={categoryName || "Course"}
                   >
-                    {getCategoryIcon(
-                      course?.category
-                    )}
+                    {getCategoryIcon(course?.category)}
                   </div>
 
                   {/* CATEGORY NAME */}
@@ -390,8 +315,7 @@ export default function FeaturedCourses({
 
                   {/* TITLE */}
                   <h3 className="font-bold text-lg mb-2 group-hover:text-violet-400 transition-colors">
-                    {course?.title ||
-                      "Untitled Course"}
+                    {course?.title || "Untitled Course"}
                   </h3>
 
                   {/* DESCRIPTION */}
@@ -403,18 +327,13 @@ export default function FeaturedCourses({
                 </div>
 
                 {/* FOOTER */}
-                <div className="flex items-center justify-between pt-2 border-t border-slate-800/40">
-                  {/* PRICE */}
+                <div className="w-full flex items-center justify-between pt-2 border-t border-slate-800/40">
                   <span className="font-black text-white">
-                    {getCoursePrice(
-                      course?.price
-                    )}
+                    {getCoursePrice(course?.price)}
                   </span>
 
-                  {/* EXPLORE */}
                   <span className="text-violet-400 text-sm font-semibold flex items-center gap-1 group-hover:translate-x-1 transition-transform">
                     Explore
-
                     <svg
                       className="w-4 h-4"
                       fill="none"
@@ -430,7 +349,7 @@ export default function FeaturedCourses({
                     </svg>
                   </span>
                 </div>
-              </div>
+              </button>
             );
           })}
         </div>

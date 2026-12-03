@@ -44,6 +44,35 @@ const safeArray = (value) => {
   return Array.isArray(value) ? value : [];
 };
 
+/**
+ * Get the actual thumbnail image URL.
+ *
+ * Current populated CourseThumbnail structure:
+ *
+ * course.thumbnail = {
+ *   _id,
+ *   title,
+ *   description,
+ *   image: {
+ *     public_id,
+ *     url
+ *   }
+ * }
+ *
+ * Actual URL:
+ * course.thumbnail.image.url
+ */
+const getCourseThumbnailUrl = (thumbnail) => {
+  if (!thumbnail) return "";
+
+  // Backward compatibility with older responses.
+  if (typeof thumbnail === "string") {
+    return thumbnail;
+  }
+
+  return thumbnail?.image?.url || "";
+};
+
 // ─────────────────────────────────────────────────────────────
 // STAR RATING
 // ─────────────────────────────────────────────────────────────
@@ -54,14 +83,12 @@ const StarRating = ({ rating = 0 }) => (
       <svg
         key={s}
         className={`w-4 h-4 ${
-          s <= Number(rating || 0)
-            ? "text-amber-400"
-            : "text-slate-600"
+          s <= Number(rating || 0) ? "text-amber-400" : "text-slate-600"
         }`}
         fill="currentColor"
         viewBox="0 0 20 20"
       >
-        <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" />
+        <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 01.951-.69l1.07-3.292z" />
       </svg>
     ))}
   </div>
@@ -73,26 +100,16 @@ const StarRating = ({ rating = 0 }) => (
 
 const TechBadge = ({ name }) => {
   const colors = {
-    HTML5:
-      "bg-orange-500/20 text-orange-300 border-orange-500/30",
-    CSS3:
-      "bg-blue-500/20 text-blue-300 border-blue-500/30",
-    JavaScript:
-      "bg-yellow-500/20 text-yellow-300 border-yellow-500/30",
-    React:
-      "bg-cyan-500/20 text-cyan-300 border-cyan-500/30",
-    "Node.js":
-      "bg-green-500/20 text-green-300 border-green-500/30",
-    MongoDB:
-      "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
-    Git:
-      "bg-red-500/20 text-red-300 border-red-500/30",
-    GitHub:
-      "bg-slate-500/20 text-slate-300 border-slate-500/30",
-    "VS Code":
-      "bg-blue-600/20 text-blue-300 border-blue-600/30",
-    default:
-      "bg-violet-500/20 text-violet-300 border-violet-500/30",
+    HTML5: "bg-orange-500/20 text-orange-300 border-orange-500/30",
+    CSS3: "bg-blue-500/20 text-blue-300 border-blue-500/30",
+    JavaScript: "bg-yellow-500/20 text-yellow-300 border-yellow-500/30",
+    React: "bg-cyan-500/20 text-cyan-300 border-cyan-500/30",
+    "Node.js": "bg-green-500/20 text-green-300 border-green-500/30",
+    MongoDB: "bg-emerald-500/20 text-emerald-300 border-emerald-500/30",
+    Git: "bg-red-500/20 text-red-300 border-red-500/30",
+    GitHub: "bg-slate-500/20 text-slate-300 border-slate-500/30",
+    "VS Code": "bg-blue-600/20 text-blue-300 border-blue-600/30",
+    default: "bg-violet-500/20 text-violet-300 border-violet-500/30",
   };
 
   const safeName = safeText(name);
@@ -125,8 +142,7 @@ export default function CourseDetailPage({
   const [openModule, setOpenModule] = useState(null);
   const [openFaq, setOpenFaq] = useState(null);
 
-  const handleBack =
-    propOnBack || (() => navigate("/courses"));
+  const handleBack = propOnBack || (() => navigate("/courses"));
 
   // ───────────────────────────────────────────────────────────
   // LOAD COURSE
@@ -139,13 +155,19 @@ export default function CourseDetailPage({
       setCourse(propCourse);
       setLoading(false);
       setError("");
-      return;
+      return () => {
+        mounted = false;
+      };
     }
 
     if (!routeValue) {
       setLoading(false);
       setError("Course resource not found.");
-      return;
+      setCourse(null);
+
+      return () => {
+        mounted = false;
+      };
     }
 
     const loadCourse = async () => {
@@ -154,23 +176,20 @@ export default function CourseDetailPage({
         setError("");
 
         /*
-         * IMPORTANT:
+         * CoursesPage navigates using the MongoDB course ID:
          *
-         * CourseGrid navigates using:
+         * /courses/${courseId}
          *
-         * /courses/${course.slug}
+         * Therefore routeValue is the course ID,
+         * not the course slug.
          *
-         * Therefore routeValue is the COURSE SLUG.
-         *
-         * getCourse() must therefore hit the public
-         * endpoint using this slug.
+         * The public getCourse endpoint must support
+         * retrieving a course using its MongoDB ID.
          */
+
         const response = await getCourse(routeValue);
 
-        console.log(
-          "[CourseDetailPage] Course response:",
-          response
-        );
+        console.log("[CourseDetailPage] Course response:", response);
 
         /*
          * Support the different response structures
@@ -183,23 +202,15 @@ export default function CourseDetailPage({
           response?.data ||
           null;
 
-        if (
-          !fetchedCourse ||
-          typeof fetchedCourse !== "object"
-        ) {
-          throw new Error(
-            "Course resource not found."
-          );
+        if (!fetchedCourse || typeof fetchedCourse !== "object") {
+          throw new Error("Course resource not found.");
         }
 
         if (!mounted) return;
 
         setCourse(fetchedCourse);
       } catch (err) {
-        console.error(
-          "[CourseDetailPage] Failed to load course:",
-          err
-        );
+        console.error("[CourseDetailPage] Failed to load course:", err);
 
         if (!mounted) return;
 
@@ -237,11 +248,9 @@ export default function CourseDetailPage({
   // ───────────────────────────────────────────────────────────
 
   const scrollTo = (sectionId) => {
-    document
-      .getElementById(sectionId)
-      ?.scrollIntoView({
-        behavior: "smooth",
-      });
+    document.getElementById(sectionId)?.scrollIntoView({
+      behavior: "smooth",
+    });
   };
 
   // ───────────────────────────────────────────────────────────
@@ -254,9 +263,7 @@ export default function CourseDetailPage({
         <div className="text-center">
           <div className="w-10 h-10 border-4 border-white/20 border-t-violet-500 rounded-full animate-spin mx-auto mb-4" />
 
-          <p className="text-slate-400">
-            Loading course...
-          </p>
+          <p className="text-slate-400">Loading course...</p>
         </div>
       </div>
     );
@@ -296,6 +303,7 @@ export default function CourseDetailPage({
         </div>
 
         <button
+          type="button"
           onClick={() => navigate("/courses")}
           className="bg-violet-600 hover:bg-violet-500 px-5 py-2.5 rounded-xl text-sm font-semibold transition"
         >
@@ -309,47 +317,30 @@ export default function CourseDetailPage({
   // SAFE COURSE VALUES
   // ───────────────────────────────────────────────────────────
 
-  const categoryName = getCategoryName(
-    course.category
-  );
+  const categoryName = getCategoryName(course.category);
 
-  const instructorName = getInstructorName(
-    course.instructor
-  );
+  const instructorName = getInstructorName(course.instructor);
 
-  const technologies = safeArray(
-    course.technologies
-  );
-
+  const technologies = safeArray(course.technologies);
   const outcomes = safeArray(course.outcomes);
-
-  const prerequisites = safeArray(
-    course.prerequisites
-  );
-
-  const curriculum = safeArray(
-    course.curriculum
-  );
-
+  const prerequisites = safeArray(course.prerequisites);
+  const curriculum = safeArray(course.curriculum);
   const projects = safeArray(course.projects);
-
   const faqs = safeArray(course.faqs);
 
+  /*
+   * IMPORTANT:
+   * Course.thumbnail is a populated CourseThumbnail object.
+   * Its image URL is stored at thumbnail.image.url.
+   */
   const thumbnail =
-    safeText(course.thumbnail) ||
-    "/images/course-placeholder.png";
+    getCourseThumbnailUrl(course.thumbnail) || "/images/course-placeholder.png";
 
-  const title =
-    safeText(course.title) || "Untitled Course";
+  const title = safeText(course.title) || "Untitled Course";
 
-  const subtitle =
-    safeText(course.subtitle);
-
-  const description =
-    safeText(course.description);
-
-  const level =
-    safeText(course.level);
+  const subtitle = safeText(course.subtitle);
+  const description = safeText(course.description);
+  const level = safeText(course.level);
 
   // ───────────────────────────────────────────────────────────
   // QUICK STATS
@@ -359,8 +350,7 @@ export default function CourseDetailPage({
     {
       label: "Duration",
       val:
-        course.duration !== undefined &&
-        course.duration !== null
+        course.duration !== undefined && course.duration !== null
           ? course.duration
           : "—",
       icon: (
@@ -438,16 +428,17 @@ export default function CourseDetailPage({
     },
   ];
 
-  // ───────────────────────────────────────────────────────────
+  // ─────────────────────────────────────────────────────────────
   // RENDER
-  // ───────────────────────────────────────────────────────────
+  // ─────────────────────────────────────────────────────────────
 
   return (
     <div className="min-h-screen bg-slate-950 text-white pt-20">
-
       {/* HERO */}
+
       <section className="relative overflow-hidden">
         <button
+          type="button"
           onClick={handleBack}
           className="fixed lg:mt-5 mt-2 ml-5 z-50 cursor-pointer p-2.5 bg-slate-900 border border-slate-800 rounded-xl text-slate-400 hover:text-white hover:border-slate-700 hover:bg-slate-850/50 transition-all duration-200 flex items-center justify-center group"
           aria-label="Go back"
@@ -471,10 +462,9 @@ export default function CourseDetailPage({
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,_var(--tw-gradient-stops))] from-violet-900/20 via-slate-950 to-slate-950" />
 
         <div className="relative max-w-7xl mx-auto px-6 py-16 grid lg:grid-cols-3 gap-12 items-start">
-
           {/* HERO CONTENT */}
-          <div className="lg:col-span-2">
 
+          <div className="lg:col-span-2">
             <div className="inline-flex items-center gap-2 bg-violet-900/30 border border-violet-700/40 rounded-full px-4 py-1.5 text-xs text-violet-300 font-medium mb-6">
               {categoryName || "Course"}
               {level ? ` · ${level}` : ""}
@@ -493,22 +483,19 @@ export default function CourseDetailPage({
             {instructorName && (
               <p className="text-sm text-slate-500 mb-6">
                 Instructor:{" "}
-                <span className="text-slate-300">
-                  {instructorName}
-                </span>
+                <span className="text-slate-300">{instructorName}</span>
               </p>
             )}
 
             {/* QUICK STATS */}
+
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
               {quickStats.map((stat) => (
                 <div
                   key={stat.label}
                   className="bg-slate-900/60 border border-slate-800 rounded-xl p-3 text-center"
                 >
-                  <div className="mb-1.5">
-                    {stat.icon}
-                  </div>
+                  <div className="mb-1.5">{stat.icon}</div>
 
                   <div className="font-black text-white text-lg">
                     {safeText(stat.val, "0")}
@@ -522,9 +509,9 @@ export default function CourseDetailPage({
             </div>
 
             {/* PROGRAM BADGES */}
+
             <div className="flex flex-wrap items-center justify-center gap-4 border-t border-slate-800/80 pt-6">
               <div className="md:ml-auto flex flex-wrap gap-2">
-
                 {course.certificateAvailable && (
                   <span className="flex items-center gap-1.5 text-xs bg-emerald-900/40 text-emerald-400 border border-emerald-700/40 px-2.5 py-1 rounded-full font-medium">
                     <svg
@@ -556,28 +543,27 @@ export default function CourseDetailPage({
                       <path
                         strokeLinecap="round"
                         strokeLinejoin="round"
-                        d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z"
+                        d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0014.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632"
                       />
                     </svg>
                     Live Classes Included
                   </span>
                 )}
-
               </div>
             </div>
           </div>
 
           {/* PRICING CARD */}
-          <div className="lg:col-span-1 bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden shadow-2xl shadow-violet-900/20 lg:sticky lg:top-24">
 
+          <div className="lg:col-span-1 bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden shadow-2xl shadow-violet-900/20 lg:sticky lg:top-24">
             <div className="h-52 overflow-hidden relative">
               <img
                 src={thumbnail}
                 alt={title}
                 className="w-full h-full object-cover"
-                onError={(e) => {
-                  e.currentTarget.src =
-                    "/images/course-placeholder.png";
+                onError={(event) => {
+                  event.currentTarget.onerror = null;
+                  event.currentTarget.src = "/images/course-placeholder.png";
                 }}
               />
 
@@ -585,7 +571,6 @@ export default function CourseDetailPage({
             </div>
 
             <div className="p-6">
-
               <div className="text-4xl font-black text-white mb-1">
                 {formatNaira(course.price ?? 0)}
               </div>
@@ -596,14 +581,13 @@ export default function CourseDetailPage({
 
               {course.installmentEnabled && (
                 <div className="text-violet-400 font-bold text-lg mb-6">
-                  {formatNaira(
-                    course.installmentAmount ?? 0
-                  )}{" "}
-                  × {course.installmentCount ?? 0} Months
+                  {formatNaira(course.installmentAmount ?? 0)} ×{" "}
+                  {course.installmentCount ?? 0} Months
                 </div>
               )}
 
               <button
+                type="button"
                 onClick={() => scrollTo("pricing")}
                 className="w-full bg-violet-600 hover:bg-violet-500 text-white font-bold py-4 rounded-xl text-lg mb-3 transition-all hover:scale-[1.02]"
               >
@@ -640,25 +624,21 @@ export default function CourseDetailPage({
                   </div>
                 ))}
               </div>
-
             </div>
           </div>
         </div>
       </section>
 
       {/* OVERVIEW */}
+
       <section
         id="overview"
         className="px-6 py-16 max-w-7xl mx-auto border-t border-slate-800/60"
       >
         <div className="grid lg:grid-cols-3 gap-12">
-
           <div className="lg:col-span-2 space-y-8">
-
             <div>
-              <h2 className="text-2xl font-black mb-4">
-                Course Description
-              </h2>
+              <h2 className="text-2xl font-black mb-4">Course Description</h2>
 
               <p className="text-slate-400 leading-relaxed text-base">
                 {description || "Course description coming soon."}
@@ -666,11 +646,10 @@ export default function CourseDetailPage({
             </div>
 
             {/* OUTCOMES */}
+
             {outcomes.length > 0 && (
               <div>
-                <h3 className="text-xl font-bold mb-4">
-                  What you will learn
-                </h3>
+                <h3 className="text-xl font-bold mb-4">What you will learn</h3>
 
                 <div className="grid sm:grid-cols-2 gap-3">
                   {outcomes.map((outcome, i) => (
@@ -692,9 +671,7 @@ export default function CourseDetailPage({
                         />
                       </svg>
 
-                      <span>
-                        {safeText(outcome)}
-                      </span>
+                      <span>{safeText(outcome)}</span>
                     </div>
                   ))}
                 </div>
@@ -702,32 +679,26 @@ export default function CourseDetailPage({
             )}
 
             {/* PREREQUISITES */}
+
             {prerequisites.length > 0 && (
               <div>
-                <h3 className="text-xl font-bold mb-3">
-                  Prerequisites
-                </h3>
+                <h3 className="text-xl font-bold mb-3">Prerequisites</h3>
 
                 <ul className="space-y-2 text-sm text-slate-400">
                   {prerequisites.map((prereq, i) => (
-                    <li
-                      key={i}
-                      className="flex items-start gap-2"
-                    >
+                    <li key={i} className="flex items-start gap-2">
                       <span className="w-1.5 h-1.5 rounded-full bg-slate-700 mt-2 flex-shrink-0" />
 
-                      <span>
-                        {safeText(prereq)}
-                      </span>
+                      <span>{safeText(prereq)}</span>
                     </li>
                   ))}
                 </ul>
               </div>
             )}
-
           </div>
 
           {/* TECHNOLOGIES */}
+
           <div className="lg:col-span-1 space-y-6">
             {technologies.length > 0 && (
               <div className="bg-slate-900/40 border border-slate-800/80 rounded-2xl p-6">
@@ -737,39 +708,33 @@ export default function CourseDetailPage({
 
                 <div className="flex flex-wrap gap-2">
                   {technologies.map((tech, index) => (
-                    <TechBadge
-                      key={`${safeText(tech)}-${index}`}
-                      name={tech}
-                    />
+                    <TechBadge key={`${safeText(tech)}-${index}`} name={tech} />
                   ))}
                 </div>
               </div>
             )}
           </div>
-
         </div>
       </section>
 
       {/* CURRICULUM */}
+
       <section
         id="curriculum"
         className="px-6 py-16 bg-slate-900/20 border-t border-slate-800/60"
       >
         <div className="max-w-4xl mx-auto">
-
           <div className="text-center mb-10">
-            <h2 className="text-3xl font-black mb-2">
-              Curriculum Syllabus
-            </h2>
+            <h2 className="text-3xl font-black mb-2">Curriculum Syllabus</h2>
 
             <p className="text-slate-400 text-sm">
-              Structured systematically to build operational context and capability step-by-step.
+              Structured systematically to build operational context and
+              capability step-by-step.
             </p>
           </div>
 
           {curriculum.length > 0 ? (
             <div className="space-y-3">
-
               {curriculum.map((mod, i) => {
                 const moduleTitle =
                   typeof mod === "object"
@@ -782,9 +747,7 @@ export default function CourseDetailPage({
                     : `Module ${i + 1}`;
 
                 const lessons =
-                  typeof mod === "object"
-                    ? safeArray(mod?.lessons)
-                    : [];
+                  typeof mod === "object" ? safeArray(mod?.lessons) : [];
 
                 return (
                   <div
@@ -792,11 +755,8 @@ export default function CourseDetailPage({
                     className="bg-slate-900 border border-slate-800/80 rounded-xl overflow-hidden"
                   >
                     <button
-                      onClick={() =>
-                        setOpenModule(
-                          openModule === i ? null : i
-                        )
-                      }
+                      type="button"
+                      onClick={() => setOpenModule(openModule === i ? null : i)}
                       className="w-full flex flex-col sm:flex-row sm:items-center justify-between p-5 text-left transition-colors hover:bg-slate-800/30"
                     >
                       <div>
@@ -810,15 +770,11 @@ export default function CourseDetailPage({
                       </div>
 
                       <div className="flex items-center gap-3 mt-2 sm:mt-0 text-xs text-slate-400">
-                        <span>
-                          {lessons.length} Lessons
-                        </span>
+                        <span>{lessons.length} Lessons</span>
 
                         <svg
                           className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${
-                            openModule === i
-                              ? "rotate-180"
-                              : ""
+                            openModule === i ? "rotate-180" : ""
                           }`}
                           fill="none"
                           viewBox="0 0 24 24"
@@ -837,55 +793,42 @@ export default function CourseDetailPage({
                     {openModule === i && (
                       <div className="px-6 pb-5 pt-1 border-t border-slate-800/50 bg-slate-950/40">
                         <ul className="space-y-2.5">
-
                           {lessons.map((lesson, idx) => {
                             const lessonText =
                               typeof lesson === "object"
-                                ? safeText(
-                                    lesson?.title ||
-                                      lesson?.name
-                                  )
+                                ? safeText(lesson?.title || lesson?.name)
                                 : safeText(lesson);
 
                             return (
                               <li
-                                key={
-                                  lesson?._id ||
-                                  idx
-                                }
+                                key={lesson?._id || idx}
                                 className="flex items-center gap-3 text-sm text-slate-400"
                               >
                                 <span className="text-slate-600 font-mono text-xs">
-                                  {(idx + 1)
-                                    .toString()
-                                    .padStart(2, "0")}
+                                  {(idx + 1).toString().padStart(2, "0")}
                                 </span>
 
-                                <span>
-                                  {lessonText}
-                                </span>
+                                <span>{lessonText}</span>
                               </li>
                             );
                           })}
-
                         </ul>
                       </div>
                     )}
                   </div>
                 );
               })}
-
             </div>
           ) : (
             <div className="text-center py-8 text-slate-500 text-sm">
               Full curriculum release schedule details coming soon.
             </div>
           )}
-
         </div>
       </section>
 
       {/* PROJECTS */}
+
       <section
         id="projects"
         className="px-6 py-16 max-w-7xl mx-auto border-t border-slate-800/60"
@@ -896,28 +839,22 @@ export default function CourseDetailPage({
           </h2>
 
           <p className="text-slate-400 text-sm">
-            Construct production-ready code blocks to assemble a solid high-tier software engineer portfolio.
+            Construct production-ready code blocks to assemble a solid high-tier
+            software engineer portfolio.
           </p>
         </div>
 
         {projects.length > 0 ? (
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
-
             {projects.map((proj, i) => {
               const projectName =
                 typeof proj === "object"
-                  ? safeText(
-                      proj?.name ||
-                        proj?.title
-                    )
+                  ? safeText(proj?.name || proj?.title)
                   : safeText(proj);
 
               const projectDescription =
                 typeof proj === "object"
-                  ? safeText(
-                      proj?.desc ||
-                        proj?.description
-                    )
+                  ? safeText(proj?.desc || proj?.description)
                   : "";
 
               return (
@@ -941,45 +878,41 @@ export default function CourseDetailPage({
                 </div>
               );
             })}
-
           </div>
         ) : (
           <div className="text-center py-8 text-slate-500 text-sm">
-            Project milestone matrices details pending deployment configurations.
+            Project milestone matrices details pending deployment
+            configurations.
           </div>
         )}
       </section>
 
       {/* PRICING */}
+
       <section
         id="pricing"
         className="px-6 py-20 border-t border-slate-800/60 bg-gradient-to-b from-slate-950 to-slate-900/40 text-center"
       >
         <div className="max-w-3xl mx-auto space-y-8">
-
           <div>
             <span className="text-xs font-bold tracking-widest text-violet-400 uppercase">
               Flexible Options
             </span>
 
-            <h2 className="text-4xl font-black mt-2">
-              Invest In Your Growth
-            </h2>
+            <h2 className="text-4xl font-black mt-2">Invest In Your Growth</h2>
 
             <p className="text-slate-400 text-sm mt-2">
-              Transparent pricing configurations designed matching localized workflow paths.
+              Transparent pricing configurations designed matching localized
+              workflow paths.
             </p>
           </div>
 
           <div className="grid md:grid-cols-2 gap-6 items-stretch max-w-2xl mx-auto text-left">
-
             {/* FULL PAYMENT */}
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 flex flex-col justify-between hover:border-slate-700 transition-colors">
 
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 flex flex-col justify-between hover:border-slate-700 transition-colors">
               <div>
-                <h3 className="font-bold text-white text-lg">
-                  Full Payment
-                </h3>
+                <h3 className="font-bold text-white text-lg">Full Payment</h3>
 
                 <p className="text-slate-400 text-xs mt-1">
                   Pay once upfront for complete access discount benefits.
@@ -990,15 +923,18 @@ export default function CourseDetailPage({
                 </div>
               </div>
 
-              <button className="w-full bg-violet-600 hover:bg-violet-500 text-white font-bold py-3 rounded-xl text-sm transition-all">
+              <button
+                type="button"
+                className="w-full bg-violet-600 hover:bg-violet-500 text-white font-bold py-3 rounded-xl text-sm transition-all"
+              >
                 Select Full Track
               </button>
             </div>
 
             {/* INSTALLMENTS */}
+
             {course.installmentEnabled && (
               <div className="bg-slate-900 border border-violet-500/50 rounded-2xl p-6 flex flex-col justify-between relative shadow-lg shadow-violet-900/10">
-
                 <span className="absolute -top-3 left-6 bg-violet-600 text-white text-[10px] font-black uppercase tracking-widest px-2 py-0.5 rounded">
                   Popular Option
                 </span>
@@ -1013,9 +949,7 @@ export default function CourseDetailPage({
                   </p>
 
                   <div className="text-3xl font-black text-violet-400 my-5">
-                    {formatNaira(
-                      course.installmentAmount ?? 0
-                    )}
+                    {formatNaira(course.installmentAmount ?? 0)}
 
                     <span className="text-slate-400 text-xs font-normal">
                       {" "}
@@ -1024,24 +958,25 @@ export default function CourseDetailPage({
                   </div>
 
                   <div className="text-xs font-semibold text-slate-300 mb-5 bg-slate-800 px-2.5 py-1.5 rounded border border-slate-700/60 inline-block">
-                    Total:{" "}
-                    {course.installmentCount ?? 0}{" "}
-                    sequential monthly installments
+                    Total: {course.installmentCount ?? 0} sequential monthly
+                    installments
                   </div>
                 </div>
 
-                <button className="w-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-bold py-3 rounded-xl text-sm transition-all">
+                <button
+                  type="button"
+                  className="w-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white font-bold py-3 rounded-xl text-sm transition-all"
+                >
                   Select Installment Track
                 </button>
               </div>
             )}
-
           </div>
 
           {/* FAQ */}
+
           {faqs.length > 0 && (
             <div className="max-w-2xl mx-auto pt-16 text-left space-y-4">
-
               <h3 className="text-xl font-bold text-center text-white mb-6">
                 Program Specific FAQ
               </h3>
@@ -1049,18 +984,12 @@ export default function CourseDetailPage({
               {faqs.map((faq, idx) => {
                 const question =
                   typeof faq === "object"
-                    ? safeText(
-                        faq?.q ||
-                          faq?.question
-                      )
+                    ? safeText(faq?.q || faq?.question)
                     : "";
 
                 const answer =
                   typeof faq === "object"
-                    ? safeText(
-                        faq?.a ||
-                          faq?.answer
-                      )
+                    ? safeText(faq?.a || faq?.answer)
                     : "";
 
                 return (
@@ -1069,22 +998,15 @@ export default function CourseDetailPage({
                     className="bg-slate-900 border border-slate-800 rounded-xl overflow-hidden"
                   >
                     <button
-                      onClick={() =>
-                        setOpenFaq(
-                          openFaq === idx
-                            ? null
-                            : idx
-                        )
-                      }
+                      type="button"
+                      onClick={() => setOpenFaq(openFaq === idx ? null : idx)}
                       className="w-full flex items-center justify-between px-5 py-4 text-left font-semibold text-sm hover:text-violet-400 transition-colors"
                     >
                       <span>{question}</span>
 
                       <svg
                         className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${
-                          openFaq === idx
-                            ? "rotate-180"
-                            : ""
+                          openFaq === idx ? "rotate-180" : ""
                         }`}
                         fill="none"
                         viewBox="0 0 24 24"
@@ -1107,10 +1029,8 @@ export default function CourseDetailPage({
                   </div>
                 );
               })}
-
             </div>
           )}
-
         </div>
       </section>
     </div>

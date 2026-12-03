@@ -231,6 +231,7 @@ export default function CourseBuilder() {
 
   const [deletingModule, setDeletingModule] = useState(null);
   const [reorderingModules, setReorderingModules] = useState(false);
+  const [publishingModule, setPublishingModule] = useState(null);
 
   // ----------------------------------------------------------
   // LESSON STATE
@@ -592,6 +593,48 @@ export default function CourseBuilder() {
   };
 
   // ==========================================================
+  // PUBLISH MODULE (quick checkbox for unpublished modules)
+  // ==========================================================
+
+  const handlePublishModule = async (module) => {
+    if (!module?._id || publishingModule) return;
+
+    try {
+      setPublishingModule(module._id);
+
+      const response = await updateModule(id, module._id, {
+        title: module.title,
+        description: module.description || null,
+        order: Number(module.order ?? 0),
+        accessStage: Number(module.accessStage || 1),
+        isPublished: true,
+      });
+
+      const data = getResponseData(response);
+      const updatedModule = data?.module || data;
+
+      setModules((current) =>
+        current.map((item) =>
+          item._id === module._id
+            ? {
+                ...item,
+                ...(updatedModule?._id ? updatedModule : {}),
+                isPublished: true,
+              }
+            : item,
+        ),
+      );
+
+      toast.success("Module published");
+    } catch (error) {
+      console.error("PUBLISH MODULE ERROR:", error);
+      toast.error(getErrorMessage(error, "Failed to publish module"));
+    } finally {
+      setPublishingModule(null);
+    }
+  };
+
+  // ==========================================================
   // DELETE MODULE
   // ==========================================================
 
@@ -851,16 +894,6 @@ export default function CourseBuilder() {
       });
 
       await loadLessons(moduleId, true);
-
-      setEditingLesson((current) => {
-        if (!current) return current;
-
-        const updated = (lessons[moduleId] || []).find(
-          (item) => item._id === lesson._id,
-        );
-
-        return updated ? { ...current, lesson: updated } : current;
-      });
 
       setEditingLesson(null);
       resetLessonForm();
@@ -1286,6 +1319,8 @@ export default function CourseBuilder() {
 
               const isDeletingModule = deletingModule === module._id;
 
+              const isPublishingModule = publishingModule === module._id;
+
               return (
                 <div
                   key={module._id}
@@ -1332,6 +1367,38 @@ export default function CourseBuilder() {
                         </span>
                       </span>
                     </button>
+
+                    {/* PUBLISH STATUS / CHECKBOX */}
+
+                    {module.isPublished ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] text-green-400 shrink-0 px-2">
+                        <CheckCircle2 className="w-3 h-3" />
+                        <span className="hidden sm:inline">Published</span>
+                      </span>
+                    ) : (
+                      <label
+                        title="Publish this module"
+                        className={`inline-flex items-center gap-1.5 text-[10px] text-muted hover:text-orange hover:bg-orange/10 transition px-2 py-1.5 rounded-lg shrink-0 ${
+                          isPublishingModule
+                            ? "opacity-60 cursor-not-allowed"
+                            : "cursor-pointer"
+                        }`}
+                      >
+                        {isPublishingModule ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <input
+                            type="checkbox"
+                            checked={false}
+                            disabled={Boolean(publishingModule)}
+                            onChange={() => handlePublishModule(module)}
+                            className="h-3.5 w-3.5 accent-orange cursor-pointer"
+                          />
+                        )}
+
+                        <span className="hidden sm:inline">Publish</span>
+                      </label>
+                    )}
 
                     {/* MODULE REORDER */}
 

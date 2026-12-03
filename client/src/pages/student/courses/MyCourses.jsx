@@ -1,14 +1,20 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
+
 import {
   getEnrolledCourses,
   browseCourses,
 } from "../../../services/student/courseService";
+
 import SearchBar from "../../../components/common/SearchBar";
 import Tabs from "../../../components/common/Tabs";
 import ProgressBar from "../../../components/common/ProgressBar";
 import EmptyState from "../../../components/common/EmptyState";
 import { SkeletonCard } from "../../../components/common/Skeleton";
+
+// ------------------------------------------------------------
+// HELPERS
+// ------------------------------------------------------------
 
 const formatNaira = (amount) =>
   `₦${Number(amount || 0).toLocaleString("en-NG", {
@@ -24,6 +30,16 @@ const normalizeCourses = (data) => {
   if (Array.isArray(data?.courses)) return data.courses;
   if (Array.isArray(data?.enrollments)) return data.enrollments;
   return [];
+};
+
+const getCourseThumbnail = (course) => {
+  const thumbnail = course?.thumbnail;
+
+  if (!thumbnail || thumbnail.isActive === false) {
+    return "";
+  }
+
+  return thumbnail.image?.url || "";
 };
 
 const getEffectivePrice = (course) => {
@@ -46,12 +62,9 @@ const getPaymentLabel = (status) => {
   return labels[status] || "Payment information unavailable";
 };
 
-const getPaymentVariant = (status) => {
-  if (status === "paid") return "green";
-  if (status === "partially_paid") return "accent";
-  if (status === "refunded") return "warning";
-  return "default";
-};
+// ------------------------------------------------------------
+// COMPONENT
+// ------------------------------------------------------------
 
 export default function MyCourses() {
   const navigate = useNavigate();
@@ -60,6 +73,10 @@ export default function MyCourses() {
   const [courses, setCourses] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+
+  // ----------------------------------------------------------
+  // FETCH COURSES
+  // ----------------------------------------------------------
 
   useEffect(() => {
     let mounted = true;
@@ -71,7 +88,9 @@ export default function MyCourses() {
         const response =
           tab === "enrolled"
             ? await getEnrolledCourses()
-            : await browseCourses({ search });
+            : await browseCourses({
+                search: search.trim(),
+              });
 
         if (!mounted) return;
 
@@ -82,12 +101,15 @@ export default function MyCourses() {
         if (!mounted) return;
 
         setCourses([]);
+
         console.error(
           "Could not load courses:",
           error.response?.data?.message || error.message,
         );
       } finally {
-        if (mounted) setLoading(false);
+        if (mounted) {
+          setLoading(false);
+        }
       }
     };
 
@@ -97,6 +119,10 @@ export default function MyCourses() {
       mounted = false;
     };
   }, [tab, search]);
+
+  // ----------------------------------------------------------
+  // FILTER ENROLLED COURSES
+  // ----------------------------------------------------------
 
   const visibleCourses = useMemo(() => {
     if (tab !== "enrolled" || !search.trim()) {
@@ -116,15 +142,24 @@ export default function MyCourses() {
     });
   }, [courses, search, tab]);
 
+  // ----------------------------------------------------------
+  // NAVIGATION
+  // ----------------------------------------------------------
+
   const openCourse = (course) => {
     if (!course?._id) return;
 
     navigate(`/student/courses/${course._id}`);
   };
 
+  // ----------------------------------------------------------
+  // RENDER
+  // ----------------------------------------------------------
+
   return (
     <div className="space-y-5 fi">
       {/* HEADER */}
+
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h1 className="dsp text-xl font-bold text-text">My Courses</h1>
@@ -135,7 +170,10 @@ export default function MyCourses() {
         </div>
 
         <button
-          onClick={() => setTab("browse")}
+          onClick={() => {
+            setSearch("");
+            setTab("browse");
+          }}
           className="bg-accent hover:bg-accent/90 text-white text-xs font-semibold px-4 py-2.5 rounded-xl transition"
         >
           + Explore Courses
@@ -143,19 +181,30 @@ export default function MyCourses() {
       </div>
 
       {/* TABS */}
+
       <Tabs
         tabs={[
-          { key: "enrolled", label: "Enrolled", icon: "📚" },
-          { key: "browse", label: "Browse All", icon: "🔍" },
+          {
+            key: "enrolled",
+            label: "Enrolled",
+            icon: "📚",
+          },
+          {
+            key: "browse",
+            label: "Browse All",
+            icon: "🔍",
+          },
         ]}
         active={tab}
         onChange={setTab}
       />
 
       {/* SEARCH */}
+
       <SearchBar onSearch={setSearch} placeholder="Search courses..." />
 
       {/* LOADING */}
+
       {loading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {[...Array(6)].map((_, index) => (
@@ -181,7 +230,10 @@ export default function MyCourses() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {visibleCourses.map((item) => {
             const course = item.course || item;
+
             const enrollment = item.course ? item : item.enrollment || null;
+
+            const thumbnailUrl = getCourseThumbnail(course);
 
             const progress = Number(enrollment?.progress || 0);
 
@@ -229,16 +281,18 @@ export default function MyCourses() {
                 className="bg-surface border border-border rounded-2xl overflow-hidden hover:border-accent/40 transition"
               >
                 {/* COURSE IMAGE */}
+
                 <button
                   type="button"
                   onClick={() => openCourse(course)}
                   className="w-full h-36 bg-accentDim flex items-center justify-center overflow-hidden"
                 >
-                  {course.thumbnail ? (
+                  {thumbnailUrl ? (
                     <img
-                      src={course.thumbnail}
+                      src={thumbnailUrl}
                       alt={course.title}
                       className="w-full h-full object-cover"
+                      loading="lazy"
                     />
                   ) : (
                     <span className="text-5xl">📚</span>
@@ -247,6 +301,7 @@ export default function MyCourses() {
 
                 <div className="p-4">
                   {/* TITLE */}
+
                   <button
                     type="button"
                     onClick={() => openCourse(course)}
@@ -262,9 +317,11 @@ export default function MyCourses() {
                   </p>
 
                   {/* ENROLLED COURSE DETAILS */}
+
                   {tab === "enrolled" ? (
                     <div className="space-y-3">
                       {/* PAYMENT STATUS */}
+
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs text-muted">Payment</span>
 
@@ -282,6 +339,7 @@ export default function MyCourses() {
                       </div>
 
                       {/* INSTALLMENT INFORMATION */}
+
                       {enrollment?.paymentMode === "installments" && (
                         <div className="bg-background rounded-xl p-3 space-y-2">
                           <div className="flex items-center justify-between text-xs">
@@ -300,6 +358,7 @@ export default function MyCourses() {
 
                           <div className="flex justify-between text-xs">
                             <span className="text-muted">Paid</span>
+
                             <span className="font-semibold text-text">
                               {formatNaira(paidAmount)}
                             </span>
@@ -307,6 +366,7 @@ export default function MyCourses() {
 
                           <div className="flex justify-between text-xs">
                             <span className="text-muted">Remaining</span>
+
                             <span className="font-semibold text-text">
                               {formatNaira(remainingAmount)}
                             </span>
@@ -315,6 +375,7 @@ export default function MyCourses() {
                       )}
 
                       {/* ACCESS STAGES */}
+
                       {access.totalStages > 0 && (
                         <div className="flex items-center justify-between text-xs">
                           <span className="text-muted">
@@ -328,6 +389,7 @@ export default function MyCourses() {
                       )}
 
                       {/* LEARNING PROGRESS */}
+
                       <div>
                         <div className="flex items-center justify-between text-xs mb-2">
                           <span className="text-muted">Learning progress</span>
@@ -341,6 +403,7 @@ export default function MyCourses() {
                       </div>
 
                       {/* ACTION */}
+
                       <button
                         type="button"
                         onClick={() => openCourse(course)}
@@ -357,6 +420,7 @@ export default function MyCourses() {
                     </div>
                   ) : (
                     /* BROWSE COURSE DETAILS */
+
                     <div className="flex items-center justify-between">
                       <span className="text-xs text-yellow">
                         ★ {course.averageRating || "New"}
