@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { toast } from "react-hot-toast";
 
 import {
   getCourse,
@@ -9,62 +10,429 @@ import {
 
 import { initializeCoursePayment } from "../../../services/student/paymentService";
 
-import { toast } from "react-hot-toast";
-
 import Badge from "../../../components/common/Badge";
 import ProgressBar from "../../../components/common/ProgressBar";
 import { SkeletonCard } from "../../../components/common/Skeleton";
 
+import {
+  formatNaira,
+  getCourseThumbnail,
+  getEffectivePrice,
+  getNextInstallment,
+  getPaymentLabel,
+  getRemainingAmount,
+  getResponseData,
+  isDiscountActive,
+  isFreeCourse,
+  isPaidEnrollment,
+  isPendingEnrollment,
+} from "../../../utils/courseHelpers";
+
 // ------------------------------------------------------------
-// HELPERS
+// SMALL COMPONENTS
 // ------------------------------------------------------------
 
-const formatNaira = (amount) =>
-  `₦${Number(amount || 0).toLocaleString("en-NG", {
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  })}`;
+const STEPS = ["Choose plan", "Pay securely", "Start learning"];
 
-const getResponseData = (response) =>
-  response?.data?.data ?? response?.data ?? {};
+function StepsBar({ current }) {
+  return (
+    <div className="flex items-center gap-2 mb-5">
+      {STEPS.map((label, index) => {
+        const done = index < current;
+        const active = index === current;
 
-const getCourseThumbnail = (course) => {
-  const thumbnail = course?.thumbnail;
+        return (
+          <div key={label} className="flex items-center gap-2 flex-1 min-w-0">
+            <span
+              className={`w-6 h-6 rounded-full text-[10px] font-bold flex items-center justify-center shrink-0 border ${
+                done
+                  ? "bg-accent border-accent text-white"
+                  : active
+                    ? "border-accent text-accent"
+                    : "border-border text-muted"
+              }`}
+            >
+              {done ? "✓" : index + 1}
+            </span>
 
-  if (!thumbnail || thumbnail.isActive === false) {
-    return "";
+            <span
+              className={`text-[11px] truncate ${
+                active || done ? "text-text font-semibold" : "text-muted"
+              }`}
+            >
+              {label}
+            </span>
+
+            {index < STEPS.length - 1 && (
+              <span className="h-px flex-1 bg-border hidden sm:block" />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function PlanOption({
+  selected,
+  disabled,
+  onSelect,
+  title,
+  description,
+  amount,
+  note,
+}) {
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={onSelect}
+      className={`w-full text-left border rounded-xl p-4 transition disabled:cursor-default ${
+        selected
+          ? "border-accent bg-accent/5"
+          : "border-border hover:border-accent/40"
+      }`}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <p className="text-sm font-semibold text-text">{title}</p>
+
+          <p className="text-xs text-muted mt-1">{description}</p>
+        </div>
+
+        <span
+          className={`w-4 h-4 rounded-full border-2 mt-1 shrink-0 ${
+            selected ? "border-accent bg-accent" : "border-muted"
+          }`}
+        />
+      </div>
+
+      <p className="text-lg font-bold text-text mt-3">
+        {amount}
+        {note && (
+          <span className="text-xs text-muted font-normal"> {note}</span>
+        )}
+      </p>
+    </button>
+  );
+}
+
+// ------------------------------------------------------------
+// ENROLLED PANEL (payment verified)
+// ------------------------------------------------------------
+
+function EnrolledPanel({
+  enrollment,
+  course,
+  effectivePrice,
+  totalInstallments,
+  paying,
+  onPayNext,
+  onContinue,
+}) {
+  const access = enrollment?.courseAccess || {};
+  const paymentStatus = enrollment?.paymentStatus || "paid";
+  const mode = enrollment?.paymentMode;
+
+  const paidAmount = Number(enrollment?.installmentPlan?.paidAmount || 0);
+  const paidInstallments = Number(
+    enrollment?.installmentPlan?.paidInstallments || 0,
+  );
+  const planTotal =
+    Number(enrollment?.installmentPlan?.totalInstallments) ||
+    totalInstallments ||
+    1;
+
+  const remaining = getRemainingAmount(enrollment, effectivePrice);
+  const nextInstallment = getNextInstallment(enrollment);
+
+  const progress = Number(enrollment?.progress || 0);
+
+  const accessRevoked = Boolean(access.accessRevoked);
+  const hasFullAccess = Boolean(
+    access.hasFullAccess || paymentStatus === "paid" || isFreeCourse(course),
+  );
+
+  const canLearn =
+    !accessRevoked && (hasFullAccess || Number(access.unlockedStages) > 0);
+
+  const needsNextPayment =
+    mode === "installments" && !hasFullAccess && paymentStatus !== "refunded";
+
+  return (
+    <section className="bg-surface border border-border rounded-2xl p-5">
+      <StepsBar current={3} />
+
+      <div className="flex items-center justify-between gap-3 mb-4">
+        <h2 className="dsp text-sm font-bold text-text">You're enrolled 🎉</h2>
+
+        <Badge
+          variant={
+            paymentStatus === "paid" || isFreeCourse(course)
+              ? "green"
+              : "warning"
+          }
+        >
+          {isFreeCourse(course) ? "Free" : getPaymentLabel(paymentStatus)}
+        </Badge>
+      </div>
+
+      <div className="mb-4">
+        <div className="flex items-center justify-between text-xs mb-2">
+          <span className="text-muted">Learning progress</span>
+
+          <span className="font-semibold text-text">{progress}%</span>
+        </div>
+
+        <ProgressBar value={progress} max={100} height="sm" />
+      </div>
+
+      {mode === "installments" && (
+        <div className="bg-background rounded-xl p-3 mb-4 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-muted">Installments paid</span>
+
+            <span className="font-semibold text-text">
+              {paidInstallments} of {planTotal}
+            </span>
+          </div>
+
+          <ProgressBar value={paidInstallments} max={planTotal} height="sm" />
+
+          <div className="flex justify-between text-xs pt-1">
+            <span className="text-muted">Paid so far</span>
+
+            <span className="font-semibold text-text">
+              {formatNaira(paidAmount)}
+            </span>
+          </div>
+
+          <div className="flex justify-between text-xs">
+            <span className="text-muted">Remaining</span>
+
+            <span className="font-semibold text-text">
+              {formatNaira(remaining)}
+            </span>
+          </div>
+        </div>
+      )}
+
+      <div className="bg-background rounded-xl p-3 mb-4">
+        <p className="text-xs text-muted mb-1">Course access</p>
+
+        <p className="text-sm font-semibold text-text">
+          {hasFullAccess
+            ? "Full course access"
+            : `${access.unlockedStages || 0} of ${
+                access.totalStages || 1
+              } stages unlocked`}
+        </p>
+
+        {!hasFullAccess && (
+          <p className="text-xs text-muted mt-1">
+            The next stage unlocks once your next installment is verified.
+          </p>
+        )}
+      </div>
+
+      {accessRevoked && (
+        <div className="rounded-xl bg-red-500/10 border border-red-500/20 p-3 mb-4">
+          <p className="text-sm font-semibold text-red-500">
+            Course access is currently restricted.
+          </p>
+
+          <p className="text-xs text-muted mt-1">
+            Please contact academy support for assistance.
+          </p>
+        </div>
+      )}
+
+      <div className="space-y-2">
+        {canLearn && (
+          <button
+            onClick={onContinue}
+            className="w-full bg-accent hover:bg-accent/90 text-white font-semibold py-3 rounded-xl text-sm transition"
+          >
+            {progress > 0 ? "Continue Learning →" : "Start Learning →"}
+          </button>
+        )}
+
+        {needsNextPayment && !accessRevoked && (
+          <button
+            onClick={onPayNext}
+            disabled={paying}
+            className={`w-full font-semibold py-3 rounded-xl text-sm transition disabled:opacity-50 ${
+              canLearn
+                ? "border border-border text-text hover:border-accent hover:text-accent"
+                : "bg-accent hover:bg-accent/90 text-white"
+            }`}
+          >
+            {paying
+              ? "Preparing payment..."
+              : `Pay Next Installment — ${formatNaira(
+                  nextInstallment?.amount || remaining,
+                )}`}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+// ------------------------------------------------------------
+// CHECKOUT PANEL (not enrolled yet)
+// ------------------------------------------------------------
+
+function CheckoutPanel({
+  isFree,
+  locked,
+  lockedMode,
+  paymentMode,
+  setPaymentMode,
+  installmentEnabled,
+  totalInstallments,
+  interval,
+  effectivePrice,
+  couponCode,
+  setCouponCode,
+  paying,
+  enrolling,
+  dueNow,
+  onPay,
+  onFreeEnroll,
+}) {
+  if (isFree) {
+    return (
+      <section className="bg-surface border border-border rounded-2xl p-5">
+        <StepsBar current={0} />
+
+        <h2 className="dsp text-sm font-bold text-text mb-1">Start learning</h2>
+
+        <p className="text-xs text-muted mb-4">
+          This course is free. Enroll in one click.
+        </p>
+
+        <button
+          onClick={onFreeEnroll}
+          disabled={enrolling}
+          className="w-full bg-accent hover:bg-accent/90 text-white font-semibold py-3 rounded-xl text-sm transition disabled:opacity-50"
+        >
+          {enrolling ? "Enrolling..." : "Enroll for Free"}
+        </button>
+      </section>
+    );
   }
 
-  return thumbnail.image?.url || "";
-};
+  const selectedMode = locked ? lockedMode : paymentMode;
 
-const getEffectivePrice = (course) => {
-  const discountActive =
-    Number(course?.discountPrice) > 0 &&
-    (!course?.discountExpiry || new Date(course.discountExpiry) > new Date());
+  const showFull = !locked || lockedMode === "full";
+  const showInstallments = locked
+    ? lockedMode === "installments"
+    : installmentEnabled;
 
-  return Number(discountActive ? course.discountPrice : course?.price || 0);
-};
+  const perInstallment =
+    totalInstallments > 0
+      ? Math.round((effectivePrice / totalInstallments) * 100) / 100
+      : effectivePrice;
 
-const getPaymentStatusLabel = (status) => {
-  const labels = {
-    unpaid: "Payment pending",
-    partially_paid: "Partially paid",
-    paid: "Fully paid",
-    partially_refunded: "Partially refunded",
-    refunded: "Refunded",
-  };
+  return (
+    <section className="bg-surface border border-border rounded-2xl p-5">
+      <StepsBar current={locked ? 1 : 0} />
 
-  return labels[status] || "Payment status unavailable";
-};
+      <h2 className="dsp text-sm font-bold text-text mb-1">
+        {locked ? "Complete your payment" : "Choose how to pay"}
+      </h2>
+
+      <p className="text-xs text-muted mb-4">
+        {locked
+          ? "You'll be enrolled automatically as soon as your payment is confirmed."
+          : "You're enrolled once your payment succeeds."}
+      </p>
+
+      <div className="space-y-3">
+        {showFull && (
+          <PlanOption
+            selected={selectedMode === "full"}
+            disabled={locked}
+            onSelect={() => setPaymentMode("full")}
+            title="Pay in full"
+            description="One payment. Unlock every stage instantly."
+            amount={formatNaira(effectivePrice)}
+          />
+        )}
+
+        {showInstallments && (
+          <PlanOption
+            selected={selectedMode === "installments"}
+            disabled={locked}
+            onSelect={() => setPaymentMode("installments")}
+            title="Pay in installments"
+            description={`${totalInstallments} stages${
+              interval ? `, ${interval}` : ""
+            }. Content unlocks as you pay.`}
+            amount={formatNaira(perInstallment)}
+            note="per installment"
+          />
+        )}
+      </div>
+
+      {!locked && (
+        <div className="mt-4">
+          <label className="block text-xs font-semibold text-text mb-2">
+            Coupon code (optional)
+          </label>
+
+          <input
+            type="text"
+            value={couponCode}
+            onChange={(event) =>
+              setCouponCode(event.target.value.toUpperCase())
+            }
+            placeholder="Enter coupon code"
+            className="w-full bg-background border border-border rounded-xl px-4 py-3 text-sm text-text outline-none focus:border-accent"
+          />
+        </div>
+      )}
+
+      <div className="mt-5 bg-background rounded-xl p-3 flex items-center justify-between">
+        <span className="text-xs text-muted">Pay today</span>
+
+        <span className="text-lg font-bold text-text">
+          {formatNaira(dueNow)}
+        </span>
+      </div>
+
+      <button
+        onClick={onPay}
+        disabled={paying}
+        className="w-full mt-3 bg-accent hover:bg-accent/90 text-white font-semibold py-3 rounded-xl text-sm transition disabled:opacity-50"
+      >
+        {paying
+          ? "Preparing secure payment..."
+          : locked
+            ? "Complete Payment"
+            : "Pay & Enroll"}
+      </button>
+
+      <p className="text-center text-[11px] text-muted mt-3">
+        🔒 Secure payment by Paystack. Access is granted only after
+        verification.
+      </p>
+    </section>
+  );
+}
 
 // ------------------------------------------------------------
-// COMPONENT
+// PAGE
 // ------------------------------------------------------------
+
+const VERIFY_ATTEMPTS = 10;
+const VERIFY_DELAY_MS = 3000;
 
 export default function CourseDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -75,9 +443,25 @@ export default function CourseDetail() {
   const [paymentMode, setPaymentMode] = useState("full");
   const [couponCode, setCouponCode] = useState("");
 
+  const [verifying, setVerifying] = useState(false);
+  const [verifyFailed, setVerifyFailed] = useState(false);
+  const [verifyRun, setVerifyRun] = useState(0);
+
+  const paymentReference =
+    searchParams.get("reference") || searchParams.get("trxref");
+
   // ----------------------------------------------------------
   // LOAD COURSE
   // ----------------------------------------------------------
+
+  const fetchCourse = useCallback(async () => {
+    const response = await getCourse(id);
+    const result = getResponseData(response);
+
+    setData(result);
+
+    return result;
+  }, [id]);
 
   useEffect(() => {
     let mounted = true;
@@ -86,21 +470,16 @@ export default function CourseDetail() {
 
     getCourse(id)
       .then((response) => {
-        if (mounted) {
-          setData(getResponseData(response));
-        }
+        if (mounted) setData(getResponseData(response));
       })
       .catch((error) => {
         if (mounted) {
           toast.error(error.response?.data?.message || "Course not found");
-
           setData(null);
         }
       })
       .finally(() => {
-        if (mounted) {
-          setLoading(false);
-        }
+        if (mounted) setLoading(false);
       });
 
     return () => {
@@ -108,8 +487,67 @@ export default function CourseDetail() {
     };
   }, [id]);
 
+  const initialLoaded = !loading;
+
   // ----------------------------------------------------------
-  // COURSE DATA
+  // CONFIRM PAYMENT AFTER PAYSTACK REDIRECT
+  // Enrollment is only shown once the backend confirms payment.
+  // ----------------------------------------------------------
+
+  useEffect(() => {
+    if (!paymentReference || !initialLoaded) return undefined;
+
+    let cancelled = false;
+
+    const confirm = async () => {
+      setVerifying(true);
+      setVerifyFailed(false);
+
+      for (
+        let attempt = 0;
+        attempt < VERIFY_ATTEMPTS && !cancelled;
+        attempt++
+      ) {
+        try {
+          const result = await fetchCourse();
+
+          if (isPaidEnrollment(result?.enrollment, result?.course)) {
+            if (!cancelled) {
+              toast.success("Payment confirmed. You're now enrolled!");
+              setVerifying(false);
+              setSearchParams({}, { replace: true });
+            }
+
+            return;
+          }
+        } catch {
+          // keep retrying
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, VERIFY_DELAY_MS));
+      }
+
+      if (!cancelled) {
+        setVerifying(false);
+        setVerifyFailed(true);
+      }
+    };
+
+    confirm();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    paymentReference,
+    initialLoaded,
+    verifyRun,
+    fetchCourse,
+    setSearchParams,
+  ]);
+
+  // ----------------------------------------------------------
+  // DERIVED DATA
   // ----------------------------------------------------------
 
   const course = data?.course;
@@ -117,11 +555,12 @@ export default function CourseDetail() {
 
   const thumbnailUrl = getCourseThumbnail(course);
 
-  const isEnrolled = Boolean(data?.isEnrolled || enrollment);
-
   const effectivePrice = useMemo(() => getEffectivePrice(course), [course]);
 
-  const isFree = Boolean(course?.isFree || effectivePrice <= 0);
+  const isFree = isFreeCourse(course);
+
+  const isEnrolled = isPaidEnrollment(enrollment, course);
+  const hasPendingPayment = isPendingEnrollment(enrollment, course);
 
   const installmentEnabled = Boolean(
     course?.installments?.enabled && Number(course.installments.count) >= 2,
@@ -129,38 +568,28 @@ export default function CourseDetail() {
 
   const totalInstallments = Number(course?.installments?.count || 0);
 
-  const savedPaymentMode = enrollment?.paymentMode;
+  const lockedMode = hasPendingPayment
+    ? enrollment?.paymentMode || "full"
+    : null;
 
-  const paidAmount = Number(enrollment?.installmentPlan?.paidAmount || 0);
+  const selectedMode = lockedMode || paymentMode;
 
-  const remainingAmount = Number(
-    enrollment?.installmentPlan?.remainingAmount ??
-      enrollment?.priceSnapshot?.finalPrice ??
-      effectivePrice,
-  );
+  const perInstallment =
+    totalInstallments > 0
+      ? Math.round((effectivePrice / totalInstallments) * 100) / 100
+      : effectivePrice;
 
-  const paidInstallments = Number(
-    enrollment?.installmentPlan?.paidInstallments || 0,
-  );
-
-  const access = enrollment?.courseAccess || {};
-
-  const paymentStatus = enrollment?.paymentStatus || "unpaid";
-
-  const hasFullAccess = Boolean(
-    access.hasFullAccess || paymentStatus === "paid",
-  );
-
-  const accessRevoked = Boolean(access.accessRevoked);
-
-  const courseDiscountActive =
-    Number(course?.discountPrice) > 0 &&
-    (!course?.discountExpiry || new Date(course.discountExpiry) > new Date());
-
-  const courseProgress = Number(enrollment?.progress || 0);
+  const dueNow = hasPendingPayment
+    ? selectedMode === "installments"
+      ? getNextInstallment(enrollment)?.amount ||
+        getRemainingAmount(enrollment, perInstallment)
+      : getRemainingAmount(enrollment, effectivePrice)
+    : selectedMode === "full"
+      ? effectivePrice
+      : perInstallment;
 
   // ----------------------------------------------------------
-  // FREE ENROLLMENT
+  // ACTIONS
   // ----------------------------------------------------------
 
   const handleFreeEnrollment = async () => {
@@ -171,11 +600,9 @@ export default function CourseDetail() {
     try {
       await enrollCourse(id);
 
-      toast.success("You have enrolled successfully!");
+      toast.success("You're enrolled!");
 
-      const response = await getCourse(id);
-
-      setData(getResponseData(response));
+      await fetchCourse();
     } catch (error) {
       toast.error(error.response?.data?.message || "Free enrollment failed.");
     } finally {
@@ -183,36 +610,29 @@ export default function CourseDetail() {
     }
   };
 
-  // ----------------------------------------------------------
-  // PAYMENT INITIALIZATION
-  // ----------------------------------------------------------
-
   const handlePayment = async () => {
-    if (paying || isFree || accessRevoked) {
-      return;
-    }
+    if (paying || isFree || enrollment?.courseAccess?.accessRevoked) return;
 
-    const selectedMode = enrollment ? savedPaymentMode : paymentMode;
+    const mode =
+      isEnrolled || hasPendingPayment
+        ? enrollment?.paymentMode || "full"
+        : paymentMode;
 
-    if (selectedMode === "installments" && !installmentEnabled && !enrollment) {
+    if (mode === "installments" && !installmentEnabled && !enrollment) {
       toast.error("Installment payment is unavailable.");
-
       return;
     }
 
     setPaying(true);
 
     try {
-      const payload = {
-        paymentMode: selectedMode,
-      };
+      const payload = { paymentMode: mode };
 
       if (!enrollment && couponCode.trim()) {
         payload.couponCode = couponCode.trim().toUpperCase();
       }
 
       const response = await initializeCoursePayment(id, payload);
-
       const payment = getResponseData(response);
 
       if (!payment.authorizationUrl) {
@@ -233,10 +653,6 @@ export default function CourseDetail() {
     }
   };
 
-  // ----------------------------------------------------------
-  // WISHLIST
-  // ----------------------------------------------------------
-
   const handleWishlist = async () => {
     if (wishlisting) return;
 
@@ -245,7 +661,7 @@ export default function CourseDetail() {
     try {
       await addToWishlist(id);
 
-      toast.success("Course added to your wishlist.");
+      toast.success("Added to your wishlist.");
     } catch (error) {
       toast.error(
         error.response?.data?.message || "Could not add course to wishlist.",
@@ -255,14 +671,9 @@ export default function CourseDetail() {
     }
   };
 
-  // ----------------------------------------------------------
-  // CONTINUE LEARNING
-  // ----------------------------------------------------------
-
   const handleContinue = () => {
     if (course?.firstLesson) {
       navigate(`/student/courses/${id}/lesson/${course.firstLesson}`);
-
       return;
     }
 
@@ -270,7 +681,7 @@ export default function CourseDetail() {
   };
 
   // ----------------------------------------------------------
-  // LOADING
+  // LOADING / NOT FOUND
   // ----------------------------------------------------------
 
   if (loading) {
@@ -282,10 +693,6 @@ export default function CourseDetail() {
       </div>
     );
   }
-
-  // ----------------------------------------------------------
-  // NOT FOUND
-  // ----------------------------------------------------------
 
   if (!data || !course) {
     return (
@@ -302,442 +709,237 @@ export default function CourseDetail() {
     );
   }
 
+  const instructorName = [
+    course.instructor?.firstName,
+    course.instructor?.lastName,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   // ----------------------------------------------------------
   // RENDER
   // ----------------------------------------------------------
 
   return (
     <div className="space-y-5 fi">
-      {/* COURSE OVERVIEW */}
+      <button
+        onClick={() => navigate("/student/courses")}
+        className="text-xs text-muted hover:text-text transition"
+      >
+        ← Back to courses
+      </button>
 
-      <section className="bg-surface border border-border rounded-2xl overflow-hidden">
-        <div className="h-44 sm:h-56 bg-accentDim relative flex items-center justify-center">
-          {thumbnailUrl ? (
-            <img
-              src={thumbnailUrl}
-              alt={course.title}
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <span className="text-6xl">📚</span>
-          )}
+      {/* PAYMENT CONFIRMATION BANNERS */}
 
-          <div className="absolute top-3 right-3">
-            <Badge variant={isFree ? "green" : "accent"}>
-              {isFree ? "Free course" : "Paid course"}
-            </Badge>
-          </div>
-        </div>
-
-        <div className="p-5">
-          <div className="flex flex-wrap gap-2 mb-3">
-            {course.level && <Badge variant="accent">{course.level}</Badge>}
-
-            {course.category?.name && (
-              <Badge variant="green">{course.category.name}</Badge>
-            )}
-
-            {installmentEnabled && (
-              <Badge variant="default">Installments available</Badge>
-            )}
-          </div>
-
-          <h1 className="dsp text-xl sm:text-2xl font-bold text-text mb-2">
-            {course.title}
-          </h1>
-
-          <p className="text-sm text-muted leading-6">{course.description}</p>
-
-          <div className="flex flex-wrap gap-4 mt-4 text-xs text-muted">
-            <span>👥 {course.totalStudents || 0} students</span>
-
-            <span>★ {course.averageRating || "New"}</span>
-
-            {course.duration && <span>◷ {course.duration}</span>}
-          </div>
-
-          <div className="flex items-center justify-between gap-3 mt-5 pt-4 border-t border-border">
-            <div>
-              {isFree ? (
-                <p className="text-lg font-bold text-accent">Free</p>
-              ) : (
-                <>
-                  <p className="text-xl font-bold text-text">
-                    {formatNaira(effectivePrice)}
-                  </p>
-
-                  {courseDiscountActive && (
-                    <p className="text-xs text-muted line-through">
-                      {formatNaira(course.price)}
-                    </p>
-                  )}
-                </>
-              )}
-            </div>
-
-            {!isEnrolled && (
-              <button
-                onClick={handleWishlist}
-                disabled={wishlisting}
-                className="border border-border rounded-xl px-4 py-2.5 text-xs font-semibold text-text hover:border-accent transition disabled:opacity-50"
-              >
-                {wishlisting ? "Saving..." : "♡ Wishlist"}
-              </button>
-            )}
-          </div>
-        </div>
-      </section>
-
-      {/* ENROLLED STUDENT PAYMENT AND ACCESS */}
-
-      {isEnrolled && (
-        <section className="bg-surface border border-border rounded-2xl p-5">
-          <div className="flex items-center justify-between gap-3 mb-4">
-            <h2 className="dsp text-sm font-bold text-text">Your enrollment</h2>
-
-            <Badge
-              variant={
-                paymentStatus === "paid"
-                  ? "green"
-                  : paymentStatus === "partially_paid"
-                    ? "warning"
-                    : "default"
-              }
-            >
-              {getPaymentStatusLabel(paymentStatus)}
-            </Badge>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3 mb-4">
-            <div className="bg-background rounded-xl p-3">
-              <p className="text-xs text-muted mb-1">Payment option</p>
-
-              <p className="text-sm font-semibold text-text capitalize">
-                {savedPaymentMode || "Not specified"}
-              </p>
-            </div>
-
-            <div className="bg-background rounded-xl p-3">
-              <p className="text-xs text-muted mb-1">Amount paid</p>
-
-              <p className="text-sm font-semibold text-text">
-                {formatNaira(paidAmount)}
-              </p>
-            </div>
-          </div>
-
-          {savedPaymentMode === "installments" && (
-            <div className="space-y-3 mb-4">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-muted">Installments completed</span>
-
-                <span className="font-semibold text-text">
-                  {paidInstallments} of{" "}
-                  {enrollment.installmentPlan?.totalInstallments ||
-                    totalInstallments}
-                </span>
-              </div>
-
-              <ProgressBar
-                value={paidInstallments}
-                max={
-                  enrollment.installmentPlan?.totalInstallments ||
-                  totalInstallments ||
-                  1
-                }
-                height="sm"
-              />
-
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-muted">Remaining balance</span>
-
-                <span className="font-bold text-text">
-                  {formatNaira(remainingAmount)}
-                </span>
-              </div>
-            </div>
-          )}
-
-          <div className="mb-4">
-            <div className="flex items-center justify-between text-xs mb-2">
-              <span className="text-muted">Learning progress</span>
-
-              <span className="font-semibold text-text">{courseProgress}%</span>
-            </div>
-
-            <ProgressBar value={courseProgress} max={100} height="sm" />
-          </div>
-
-          <div className="bg-background rounded-xl p-3 mb-4">
-            <p className="text-xs text-muted mb-1">Course access</p>
-
-            <p className="text-sm font-semibold text-text">
-              {access.hasFullAccess
-                ? "Full course access"
-                : `${access.unlockedStages || 0} of ${
-                    access.totalStages || 1
-                  } stages unlocked`}
-            </p>
-
-            {!access.hasFullAccess && (
-              <p className="text-xs text-muted mt-1">
-                Your next stage becomes available after the next installment is
-                successfully verified.
-              </p>
-            )}
-          </div>
-
-          {accessRevoked ? (
-            <div className="rounded-xl bg-red-500/10 border border-red-500/20 p-3">
-              <p className="text-sm font-semibold text-red-500">
-                Course access is currently restricted.
-              </p>
-
-              <p className="text-xs text-muted mt-1">
-                Please contact academy support for assistance.
-              </p>
-            </div>
-          ) : hasFullAccess || isFree ? (
-            <button
-              onClick={handleContinue}
-              className="w-full bg-accent hover:bg-accent/90 text-white font-semibold py-3 rounded-xl text-sm transition"
-            >
-              Continue Learning →
-            </button>
-          ) : (
-            <button
-              onClick={handlePayment}
-              disabled={paying || paymentStatus === "refunded"}
-              className="w-full bg-accent hover:bg-accent/90 text-white font-semibold py-3 rounded-xl text-sm transition disabled:opacity-50"
-            >
-              {paying
-                ? "Preparing payment..."
-                : `Pay Next Installment — ${formatNaira(
-                    enrollment.installmentPlan?.installments?.find(
-                      (item) =>
-                        item.status === "pending" || item.status === "overdue",
-                    )?.amount || remainingAmount,
-                  )}`}
-            </button>
-          )}
-        </section>
-      )}
-
-      {/* NEW ENROLLMENT / PAYMENT OPTIONS */}
-
-      {!isEnrolled && (
-        <section className="bg-surface border border-border rounded-2xl p-5">
-          <h2 className="dsp text-sm font-bold text-text mb-1">
-            {isFree ? "Start learning" : "Choose your payment option"}
-          </h2>
-
-          <p className="text-xs text-muted mb-4">
-            {isFree
-              ? "Enroll in this course at no cost."
-              : "Choose how you want to pay for this course."}
-          </p>
-
-          {isFree ? (
-            <button
-              onClick={handleFreeEnrollment}
-              disabled={enrolling}
-              className="w-full bg-accent hover:bg-accent/90 text-white font-semibold py-3 rounded-xl text-sm transition disabled:opacity-50"
-            >
-              {enrolling ? "Enrolling..." : "Enroll for Free"}
-            </button>
-          ) : (
-            <>
-              <div className="space-y-3">
-                {/* FULL PAYMENT */}
-
-                <button
-                  type="button"
-                  onClick={() => setPaymentMode("full")}
-                  className={`w-full text-left border rounded-xl p-4 transition ${
-                    paymentMode === "full"
-                      ? "border-accent bg-accent/5"
-                      : "border-border hover:border-accent/40"
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-text">
-                        Pay in full
-                      </p>
-
-                      <p className="text-xs text-muted mt-1">
-                        Pay once and unlock all course stages after
-                        verification.
-                      </p>
-                    </div>
-
-                    <span
-                      className={`w-4 h-4 rounded-full border-2 mt-1 shrink-0 ${
-                        paymentMode === "full"
-                          ? "border-accent bg-accent"
-                          : "border-muted"
-                      }`}
-                    />
-                  </div>
-
-                  <p className="text-lg font-bold text-text mt-3">
-                    {formatNaira(effectivePrice)}
-                  </p>
-                </button>
-
-                {/* INSTALLMENT PAYMENT */}
-
-                {installmentEnabled && (
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMode("installments")}
-                    className={`w-full text-left border rounded-xl p-4 transition ${
-                      paymentMode === "installments"
-                        ? "border-accent bg-accent/5"
-                        : "border-border hover:border-accent/40"
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <div>
-                        <p className="text-sm font-semibold text-text">
-                          Pay in installments
-                        </p>
-
-                        <p className="text-xs text-muted mt-1">
-                          Pay in {totalInstallments} stages and unlock course
-                          content progressively.
-                        </p>
-                      </div>
-
-                      <span
-                        className={`w-4 h-4 rounded-full border-2 mt-1 shrink-0 ${
-                          paymentMode === "installments"
-                            ? "border-accent bg-accent"
-                            : "border-muted"
-                        }`}
-                      />
-                    </div>
-
-                    <p className="text-lg font-bold text-text mt-3">
-                      {formatNaira(
-                        Math.round((effectivePrice / totalInstallments) * 100) /
-                          100,
-                      )}
-
-                      <span className="text-xs text-muted font-normal">
-                        {" "}
-                        approximately per installment
-                      </span>
-                    </p>
-
-                    <p className="text-xs text-muted mt-1 capitalize">
-                      {course.installments.interval || "Scheduled"} payment
-                      interval
-                    </p>
-                  </button>
-                )}
-              </div>
-
-              {/* COUPON */}
-
-              <div className="mt-4">
-                <label className="block text-xs font-semibold text-text mb-2">
-                  Coupon code (optional)
-                </label>
-
-                <input
-                  type="text"
-                  value={couponCode}
-                  onChange={(event) =>
-                    setCouponCode(event.target.value.toUpperCase())
-                  }
-                  placeholder="Enter coupon code"
-                  className="w-full bg-background border border-border rounded-xl px-4 py-3 text-sm text-text outline-none focus:border-accent"
-                />
-
-                <p className="text-xs text-muted mt-1">
-                  Any valid discount will be applied when payment is
-                  initialized.
-                </p>
-              </div>
-
-              {/* PAYMENT BUTTON */}
-
-              <button
-                onClick={handlePayment}
-                disabled={paying}
-                className="w-full mt-5 bg-accent hover:bg-accent/90 text-white font-semibold py-3 rounded-xl text-sm transition disabled:opacity-50"
-              >
-                {paying
-                  ? "Preparing secure payment..."
-                  : `Continue to Payment — ${formatNaira(
-                      paymentMode === "full"
-                        ? effectivePrice
-                        : Math.round(
-                            (effectivePrice / totalInstallments) * 100,
-                          ) / 100,
-                    )}`}
-              </button>
-
-              <p className="text-center text-xs text-muted mt-3">
-                Secure payment powered by Paystack. Your course access is
-                updated only after payment verification.
-              </p>
-            </>
-          )}
-        </section>
-      )}
-
-      {/* INSTRUCTOR */}
-
-      <section className="bg-surface border border-border rounded-2xl p-4">
-        <h2 className="dsp text-sm font-bold text-text mb-3">Instructor</h2>
-
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-full bg-accentDim flex items-center justify-center text-base shrink-0">
-            👨‍🏫
-          </div>
+      {verifying && (
+        <div className="rounded-2xl border border-accent/30 bg-accent/5 p-4 flex items-center gap-3">
+          <span className="w-4 h-4 rounded-full border-2 border-accent border-t-transparent animate-spin shrink-0" />
 
           <div>
             <p className="text-sm font-semibold text-text">
-              {course.instructor?.firstName} {course.instructor?.lastName}
+              Confirming your payment...
             </p>
 
-            <p className="text-xs text-muted">{course.instructor?.headline}</p>
+            <p className="text-xs text-muted mt-0.5">
+              Please keep this page open. You'll be enrolled automatically.
+            </p>
           </div>
         </div>
-      </section>
+      )}
 
-      {/* REVIEWS */}
+      {verifyFailed && !isEnrolled && (
+        <div className="rounded-2xl border border-yellow-500/30 bg-yellow-500/5 p-4">
+          <p className="text-sm font-semibold text-text">
+            We couldn't confirm your payment yet.
+          </p>
 
-      {data.reviews?.length > 0 && (
-        <section className="bg-surface border border-border rounded-2xl p-4">
-          <h2 className="dsp text-sm font-bold text-text mb-3">
-            Reviews ({data.reviews.length})
-          </h2>
+          <p className="text-xs text-muted mt-1">
+            If you were charged, it can take a few minutes. Check again, and
+            contact support if it still doesn't update.
+          </p>
 
-          <div className="space-y-3">
-            {data.reviews.slice(0, 5).map((review) => (
-              <div
-                key={review._id}
-                className="border-b border-border pb-3 last:border-0"
-              >
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="text-xs font-semibold text-text">
-                    {review.student?.firstName} {review.student?.lastName}
-                  </span>
+          <button
+            onClick={() => setVerifyRun((value) => value + 1)}
+            className="mt-3 text-xs font-semibold text-accent"
+          >
+            Check payment again
+          </button>
+        </div>
+      )}
 
-                  <span className="text-yellow text-xs">
-                    {"★".repeat(review.rating || 0)}
-                  </span>
-                </div>
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
+        {/* COURSE OVERVIEW */}
 
-                <p className="text-xs text-muted">{review.review}</p>
+        <section className="lg:col-span-2 bg-surface border border-border rounded-2xl overflow-hidden">
+          <div className="h-44 sm:h-60 bg-accentDim relative flex items-center justify-center">
+            {thumbnailUrl ? (
+              <img
+                src={thumbnailUrl}
+                alt={course.title}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <span className="text-6xl">📚</span>
+            )}
+
+            <div className="absolute top-3 right-3">
+              <Badge variant={isFree ? "green" : "accent"}>
+                {isFree ? "Free course" : formatNaira(effectivePrice)}
+              </Badge>
+            </div>
+          </div>
+
+          <div className="p-5">
+            <div className="flex flex-wrap gap-2 mb-3">
+              {course.level && <Badge variant="accent">{course.level}</Badge>}
+
+              {course.category?.name && (
+                <Badge variant="green">{course.category.name}</Badge>
+              )}
+
+              {installmentEnabled && (
+                <Badge variant="default">Installments available</Badge>
+              )}
+
+              {isEnrolled && <Badge variant="green">Enrolled</Badge>}
+            </div>
+
+            <h1 className="dsp text-xl sm:text-2xl font-bold text-text mb-2">
+              {course.title}
+            </h1>
+
+            <p className="text-sm text-muted leading-6">{course.description}</p>
+
+            <div className="flex flex-wrap gap-4 mt-4 text-xs text-muted">
+              <span>👥 {course.totalStudents || 0} students</span>
+
+              <span>★ {course.averageRating || "New"}</span>
+
+              {course.duration && <span>◷ {course.duration}</span>}
+            </div>
+
+            <div className="flex items-center justify-between gap-3 mt-5 pt-4 border-t border-border">
+              <div>
+                {isFree ? (
+                  <p className="text-lg font-bold text-accent">Free</p>
+                ) : (
+                  <>
+                    <p className="text-xl font-bold text-text">
+                      {formatNaira(effectivePrice)}
+                    </p>
+
+                    {isDiscountActive(course) && (
+                      <p className="text-xs text-muted line-through">
+                        {formatNaira(course.price)}
+                      </p>
+                    )}
+                  </>
+                )}
               </div>
-            ))}
+
+              {!isEnrolled && (
+                <button
+                  onClick={handleWishlist}
+                  disabled={wishlisting}
+                  className="border border-border rounded-xl px-4 py-2.5 text-xs font-semibold text-text hover:border-accent transition disabled:opacity-50"
+                >
+                  {wishlisting ? "Saving..." : "♡ Wishlist"}
+                </button>
+              )}
+            </div>
           </div>
         </section>
-      )}
+
+        {/* ACTION PANEL */}
+
+        <aside className="lg:col-span-1 lg:row-span-2 lg:sticky lg:top-4">
+          {isEnrolled ? (
+            <EnrolledPanel
+              enrollment={enrollment}
+              course={course}
+              effectivePrice={effectivePrice}
+              totalInstallments={totalInstallments}
+              paying={paying}
+              onPayNext={handlePayment}
+              onContinue={handleContinue}
+            />
+          ) : (
+            <CheckoutPanel
+              isFree={isFree}
+              locked={hasPendingPayment}
+              lockedMode={lockedMode}
+              paymentMode={paymentMode}
+              setPaymentMode={setPaymentMode}
+              installmentEnabled={installmentEnabled}
+              totalInstallments={totalInstallments}
+              interval={course.installments?.interval}
+              effectivePrice={effectivePrice}
+              couponCode={couponCode}
+              setCouponCode={setCouponCode}
+              paying={paying || verifying}
+              enrolling={enrolling}
+              dueNow={dueNow}
+              onPay={handlePayment}
+              onFreeEnroll={handleFreeEnrollment}
+            />
+          )}
+        </aside>
+
+        {/* INSTRUCTOR + REVIEWS */}
+
+        <div className="lg:col-span-2 space-y-5">
+          <section className="bg-surface border border-border rounded-2xl p-4">
+            <h2 className="dsp text-sm font-bold text-text mb-3">Instructor</h2>
+
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-accentDim flex items-center justify-center text-base shrink-0">
+                👨‍🏫
+              </div>
+
+              <div>
+                <p className="text-sm font-semibold text-text">
+                  {instructorName || "Academy instructor"}
+                </p>
+
+                {course.instructor?.headline && (
+                  <p className="text-xs text-muted">
+                    {course.instructor.headline}
+                  </p>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {data.reviews?.length > 0 && (
+            <section className="bg-surface border border-border rounded-2xl p-4">
+              <h2 className="dsp text-sm font-bold text-text mb-3">
+                Reviews ({data.reviews.length})
+              </h2>
+
+              <div className="space-y-3">
+                {data.reviews.slice(0, 5).map((review) => (
+                  <div
+                    key={review._id}
+                    className="border-b border-border pb-3 last:border-0"
+                  >
+                    <div className="flex items-center gap-2 mb-1">
+                      <span className="text-xs font-semibold text-text">
+                        {review.student?.firstName} {review.student?.lastName}
+                      </span>
+
+                      <span className="text-yellow text-xs">
+                        {"★".repeat(review.rating || 0)}
+                      </span>
+                    </div>
+
+                    <p className="text-xs text-muted">{review.review}</p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
