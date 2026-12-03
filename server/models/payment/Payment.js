@@ -238,6 +238,34 @@ paymentSchema.index({ course: 1, status: 1 });
 paymentSchema.index({ enrollment: 1, installmentNumber: 1 });
 paymentSchema.index({ gateway: 1, status: 1 });
 paymentSchema.index({ paidAt: -1 });
+// Only one pending payment per enrollment installment.
+paymentSchema.index(
+  {
+    enrollment: 1,
+    installmentNumber: 1,
+  },
+  {
+    unique: true,
+    partialFilterExpression: {
+      status: PAYMENT_STATUS.PENDING,
+      isInstallment: true,
+    },
+  }
+);
+
+// Only one pending full-payment transaction per enrollment.
+paymentSchema.index(
+  {
+    enrollment: 1,
+  },
+  {
+    unique: true,
+    partialFilterExpression: {
+      status: PAYMENT_STATUS.PENDING,
+      isInstallment: false,
+    },
+  }
+);
 
 // gatewayReference, idempotencyKey and invoiceId have
 // unique sparse indexes through their schema declarations.
