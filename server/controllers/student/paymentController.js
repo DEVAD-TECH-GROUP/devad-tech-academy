@@ -1082,20 +1082,25 @@ console.log("PAYMENT INSTALLMENT DEBUG:", {
         }
       );
     } catch (error) {
-      // ------------------------------------------------------
-      // MARK INITIALIZATION FAILURE
-      // ------------------------------------------------------
+  console.error("PAYMENT CREATION FAILED:", {
+    name: error.name,
+    message: error.message,
+    errors: error.errors
+      ? Object.fromEntries(
+          Object.entries(error.errors).map(([path, item]) => [
+            path,
+            {
+              value: item.value,
+              kind: item.kind,
+              message: item.message,
+            },
+          ])
+        )
+      : null,
+  });
 
-      payment.status = PAYMENT_STATUS.FAILED;
-
-      payment.failureReason =
-        error?.message ||
-        "Payment initialization failed.";
-
-      await payment.save();
-
-      throw error;
-    }
+  throw error;
+}
   }
 );
 
