@@ -1163,11 +1163,7 @@ const recordCouponUsage = async (payment) => {
 // SEND PAYMENT RECEIPT
 // ============================================================
 
-const sendPaymentReceipt = async (
-  payment,
-  user,
-  course
-) => {
+const sendPaymentReceipt = async (payment, user, course) => {
   if (payment.metadata?.receiptEmailSent) {
     return;
   }
@@ -1176,43 +1172,33 @@ const sendPaymentReceipt = async (
     ? `Installment ${payment.installmentNumber} of ${payment.totalInstallments}`
     : "Full course payment";
 
-  const html = paymentReceiptTemplate({
+  const htmlContent = paymentReceiptTemplate({
     firstName: user.firstName,
-
     invoiceId: payment.invoiceId,
-
     courseTitle:
       course?.title ||
       payment.metadata?.courseTitle ||
       "Course",
-
     installmentLabel,
-
-    amount: formatNaira(
-      payment.finalAmount
-    ),
-
+    amount: formatNaira(payment.finalAmount),
     date: new Date(
       payment.paidAt || Date.now()
     ).toLocaleString("en-NG", {
       dateStyle: "medium",
       timeStyle: "short",
     }),
-
     gateway: payment.gateway,
-
     reference: payment.gatewayReference,
   });
 
   await sendEmail({
     to: user.email,
     subject: EMAIL_SUBJECTS.PAYMENT_RECEIPT,
-    html,
+    htmlContent,
   });
 
   await Payment.updateOne(
     { _id: payment._id },
-
     {
       $set: {
         "metadata.receiptEmailSent": true,
