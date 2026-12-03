@@ -85,24 +85,36 @@ const paymentSchema = new mongoose.Schema(
     },
 
     installmentNumber: {
-      type: Number,
-      default: null,
-      min: 1,
-      validate: {
-        validator: Number.isInteger,
-        message: "Installment number must be a whole number",
-      },
+  type: Number,
+  default: null,
+  min: 1,
+  validate: {
+    validator: function (value) {
+      return (
+        value === null ||
+        value === undefined ||
+        Number.isInteger(value)
+      );
     },
+    message: "Installment number must be a whole number",
+  },
+},
 
-    totalInstallments: {
-      type: Number,
-      default: null,
-      min: 1,
-      validate: {
-        validator: Number.isInteger,
-        message: "Total installments must be a whole number",
-      },
+totalInstallments: {
+  type: Number,
+  default: null,
+  min: 1,
+  validate: {
+    validator: function (value) {
+      return (
+        value === null ||
+        value === undefined ||
+        Number.isInteger(value)
+      );
     },
+    message: "Total installments must be a whole number",
+  },
+},
 
     // ── Payment gateway ────────────────────────────────
     gateway: {
