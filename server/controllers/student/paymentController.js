@@ -878,6 +878,522 @@ export const initializeCoursePayment = asyncHandler(
     }
   }
 );
+export const initializeCoursePayment = asyncHandler(
+  async (req, res) => {
+    const { courseId } = req.params;
+
+    const {
+      paymentMode = "full",
+      couponCode,
+    } = req.body;
+
+    // --------------------------------------------------------
+    // VALIDATE REQUEST
+    // --------------------------------------------------------
+
+    if (!mongoose.isValidObjectId(courseId)) {
+      return sendResponse(res, 400, "Invalid course ID.");
+    }
+
+    if (!["full", "installments"].includes(paymentMode)) {
+      return sendResponse(res, 400, "Invalid payment option.");
+    }
+
+    // --------------------------------------------------------
+    // GET COURSE
+    // --------------------------------------------------------
+
+    const course = await Course.findById(courseId);
+
+    if (!course) {
+      return sendResponse(res, 404, "Course not found.");
+    }
+
+    if (course.status !== "published") {
+      return sendResponse(
+        res,
+        400,
+        "This course is not available for enrollment."
+      );
+    }
+
+    if (course.isFree || Number(course.price) <= 0) {
+      return sendResponse(
+        res,
+        400,
+        "This is a free course. Use the free enrollment option."
+      );
+    }
+
+    if (
+      paymentMode === "installments" &&
+      !course.installments?.enabled
+    ) {
+      return sendResponse(
+        res,
+        400,
+        "Installment payment is not available for this course."
+      );
+    }
+
+    // --------------------------------------------------------
+    // GET STUDENT ACCOUNT
+    // --------------------------------------------------------
+
+    const account = await getStudentAccount(req.user._id);
+
+    if (!account) {
+      return sendResponse(
+        res,
+        404,
+        "Student account not found."
+      );
+    }
+
+    const { user } = account;
+
+    // --------------------------------------------------------
+    // CREATE OR GET ENROLLMENT
+    // --------------------------------------------------------
+
+    let enrollment;
+
+    try {
+      enrollment = await createOrGetEnrollment({
+        course,
+        studentId: user._id,
+        paymentMode,
+        couponCode,
+      });
+    } catch (error) {
+      return sendResponse(res, 400, error.message);
+    }
+
+    // --------------------------------------------------------
+    // CHECK ENROLLMENT ACCESS
+    // --------------------------------------------------------
+
+    if (
+      enrollment.paymentStatus === "paid" ||
+      enrollment.courseAccess?.hasFullAccess
+    ) {
+      return sendResponse(
+        res,
+        400,
+        "This course has already been fully paid."
+      );
+    }
+
+    if (enrollment.courseAccess?.accessRevoked) {
+      return sendResponse(
+        res,
+        403,
+        "Access to this enrollment has been revoked."
+      );
+    }
+
+    if (enrollment.paymentMode !== paymentMode) {
+      return sendResponse(
+        res,
+        400,
+        "The requested payment option does not match this enrollment."
+      );
+    }
+
+    // --------------------------------------------------------
+    // VALIDATE INSTALLMENT INFORMATION
+    // --------------------------------------------------------
+
+    const isInstallment = paymentMode === "installments";
+
+    let installmentNumber = null;
+    let totalInstallments = null;
+
+    if (isInstallment) {
+      const installmentPlan = enrollment.installmentPlan;
+
+      if (!installmentPlan || installmentPlan.enabled !== true) {
+        return sendResponse(
+          res,
+          400,
+          "The enrollment does not have a valid installment plan."
+        );
+      }
+
+      const paidInstallments = Number(
+        installmentPlan.paidInstallments ?? 0
+      );
+
+      totalInstallments = Number(
+        installmentPlan.totalInstallments
+      );
+
+      if (
+        !Number.isInteger(paidInstallments) ||
+        paidInstallments < 0 ||
+        !Number.isInteger(totalInstallments) ||
+        totalInstallments < 2 ||
+        paidInstallments >= totalInstallments
+      ) {
+        console.error(
+          "Invalid enrollment installment counters:",
+          {
+            enrollmentId: enrollment._id.toString(),
+            paidInstallments:
+              installmentPlan.paidInstallments,
+            totalInstallments:
+              installmentPlan.totalInstallments,
+          }
+        );
+
+        return sendResponse(
+          res,
+          400,
+          "The enrollment installment information is invalid. Please contact support."
+        );
+      }
+
+      installmentNumber = paidInstallments + 1;
+
+      if (
+        !Number.isInteger(installmentNumber) ||
+        installmentNumber < 1 ||
+        installmentNumber > totalInstallments
+      ) {
+        return sendResponse(
+          res,
+          400,
+          "The next installment number is invalid."
+        );
+      }
+
+      // Confirm that the installment schedule contains
+      // the exact next installment.
+      const installmentRecord =
+        installmentPlan.installments?.find(
+          (item) =>
+            Number(item.installmentNumber) ===
+            installmentNumber
+        );
+
+      if (
+        !installmentRecord ||
+        !Number.isInteger(
+          Number(installmentRecord.installmentNumber)
+        ) ||
+        !["pending", "overdue"].includes(
+          installmentRecord.status
+        )
+      ) {
+        console.error(
+          "Installment schedule mismatch:",
+          {
+            enrollmentId: enrollment._id.toString(),
+            installmentNumber,
+            installmentRecord,
+          }
+        );
+
+        return sendResponse(
+          res,
+          400,
+          "The next installment record is missing or invalid. Please contact support."
+        );
+      }
+
+      // The enrollment access stages must agree with
+      // the saved installment plan.
+      if (
+        Number(enrollment.courseAccess?.totalStages) !==
+        totalInstallments
+      ) {
+        console.error(
+          "Installment stage mismatch:",
+          {
+            enrollmentId: enrollment._id.toString(),
+            totalInstallments,
+            totalStages:
+              enrollment.courseAccess?.totalStages,
+          }
+        );
+
+        return sendResponse(
+          res,
+          400,
+          "The enrollment course access configuration is inconsistent. Please contact support."
+        );
+      }
+    }
+
+    // --------------------------------------------------------
+    // RETURN EXISTING PENDING PAYMENT
+    // --------------------------------------------------------
+
+    const pendingQuery = {
+      enrollment: enrollment._id,
+      student: user._id,
+      type: PAYMENT_TYPES.COURSE,
+      status: PAYMENT_STATUS.PENDING,
+      isInstallment,
+      installmentNumber,
+    };
+
+    const existingPendingPayment = await Payment.findOne(
+      pendingQuery
+    ).sort({ createdAt: -1 });
+
+    if (
+      existingPendingPayment?.metadata?.authorizationUrl
+    ) {
+      return sendResponse(
+        res,
+        200,
+        "A payment is already awaiting completion.",
+        {
+          authorizationUrl:
+            existingPendingPayment.metadata.authorizationUrl,
+
+          accessCode:
+            existingPendingPayment.metadata.accessCode,
+
+          reference:
+            existingPendingPayment.gatewayReference,
+
+          paymentId: existingPendingPayment._id,
+
+          amount: existingPendingPayment.finalAmount,
+          currency: PAYSTACK.CURRENCY,
+          paymentMode,
+          installmentNumber,
+          totalInstallments,
+        }
+      );
+    }
+
+    // --------------------------------------------------------
+    // CALCULATE PAYMENT AMOUNT
+    // --------------------------------------------------------
+
+    const originalPrice = roundMoney(
+      enrollment.priceSnapshot.originalPrice
+    );
+
+    const finalCoursePrice = roundMoney(
+      enrollment.priceSnapshot.finalPrice
+    );
+
+    if (
+      !Number.isFinite(originalPrice) ||
+      originalPrice <= 0 ||
+      !Number.isFinite(finalCoursePrice) ||
+      finalCoursePrice <= 0 ||
+      finalCoursePrice > originalPrice
+    ) {
+      return sendResponse(
+        res,
+        400,
+        "The enrollment price information is invalid. Please contact support."
+      );
+    }
+
+    let amount;
+    let finalAmount;
+
+    if (isInstallment) {
+      amount = getInstallmentAmount(
+        originalPrice,
+        totalInstallments,
+        installmentNumber
+      );
+
+      finalAmount = getInstallmentAmount(
+        finalCoursePrice,
+        totalInstallments,
+        installmentNumber
+      );
+    } else {
+      amount = originalPrice;
+      finalAmount = finalCoursePrice;
+    }
+
+    amount = roundMoney(amount);
+    finalAmount = roundMoney(finalAmount);
+
+    const discountAmount = roundMoney(
+      amount - finalAmount
+    );
+
+    if (
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      !Number.isFinite(finalAmount) ||
+      finalAmount <= 0 ||
+      !Number.isFinite(discountAmount) ||
+      discountAmount < 0
+    ) {
+      return sendResponse(
+        res,
+        400,
+        "Invalid payment amount."
+      );
+    }
+
+    // --------------------------------------------------------
+    // GENERATE PAYMENT IDENTIFIERS
+    // --------------------------------------------------------
+
+    const reference = generatePaymentReference();
+    const invoiceId = generatePaymentInvoiceId();
+
+    // --------------------------------------------------------
+    // CREATE PAYMENT RECORD
+    // --------------------------------------------------------
+
+    const payment = await Payment.create({
+      student: user._id,
+      course: course._id,
+      enrollment: enrollment._id,
+
+      coupon: enrollment.coupon || null,
+
+      type: PAYMENT_TYPES.COURSE,
+
+      amount,
+      finalAmount,
+      discountAmount,
+
+      currency: PAYSTACK.CURRENCY,
+
+      isInstallment,
+      installmentNumber,
+      totalInstallments,
+
+      gateway: "paystack",
+      gatewayReference: reference,
+      idempotencyKey: crypto.randomUUID(),
+      invoiceId,
+
+      status: PAYMENT_STATUS.PENDING,
+
+      metadata: {
+        courseTitle: course.title,
+        paymentMode,
+        installmentNumber,
+        totalInstallments,
+        authorizationUrl: null,
+        accessCode: null,
+        receiptEmailSent: false,
+        receiptEmailClaimedAt: null,
+      },
+    });
+
+    // --------------------------------------------------------
+    // INITIALIZE PAYSTACK PAYMENT
+    // --------------------------------------------------------
+
+    try {
+      const paystackResponse = await initializePayment({
+        email: user.email,
+        amount: finalAmount,
+        reference,
+
+        metadata: {
+          paymentId: payment._id.toString(),
+          enrollmentId: enrollment._id.toString(),
+          courseId: course._id.toString(),
+          courseTitle: course.title,
+          studentId: user._id.toString(),
+          paymentMode,
+          installmentNumber,
+          totalInstallments,
+          invoiceId,
+        },
+
+        callbackUrl:
+          `${process.env.CLIENT_URL}/billing/verify`,
+      });
+
+      const authorization = paystackResponse?.data;
+
+      if (
+        !paystackResponse?.status ||
+        !authorization?.authorization_url
+      ) {
+        throw new Error(
+          "Paystack did not return a payment authorization URL."
+        );
+      }
+
+      // ------------------------------------------------------
+      // SAVE PAYSTACK AUTHORIZATION
+      // ------------------------------------------------------
+
+      payment.metadata = {
+        ...payment.metadata,
+        authorizationUrl:
+          authorization.authorization_url,
+        accessCode:
+          authorization.access_code || null,
+      };
+
+      payment.gatewayResponse =
+        paystackResponse.data;
+
+      await payment.save();
+
+      // ------------------------------------------------------
+      // LINK PAYMENT TO ENROLLMENT
+      // ------------------------------------------------------
+
+      await linkPaymentToEnrollment({
+        enrollment,
+        payment,
+      });
+
+      // ------------------------------------------------------
+      // RESPONSE
+      // ------------------------------------------------------
+
+      return sendResponse(
+        res,
+        200,
+        "Payment initialized successfully.",
+        {
+          authorizationUrl:
+            authorization.authorization_url,
+
+          accessCode:
+            authorization.access_code || null,
+
+          reference,
+          paymentId: payment._id,
+          invoiceId,
+
+          amount: finalAmount,
+          currency: PAYSTACK.CURRENCY,
+          paymentMode,
+          installmentNumber,
+          totalInstallments,
+        }
+      );
+    } catch (error) {
+      // ------------------------------------------------------
+      // MARK INITIALIZATION FAILURE
+      // ------------------------------------------------------
+
+      payment.status = PAYMENT_STATUS.FAILED;
+
+      payment.failureReason =
+        error?.message ||
+        "Payment initialization failed.";
+
+      await payment.save();
+
+      throw error;
+    }
+  }
+);
+
 
 // ============================================================
 // APPLY VERIFIED INSTALLMENT
