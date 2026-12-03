@@ -22,13 +22,12 @@ const paymentSchema = new mongoose.Schema(
       index: true,
     },
 
-    // May remain null until successful payment verification
-    // creates the enrollment.
+    // A payment can exist before an enrollment is created.
+    // This is assigned only after successful verification.
     enrollment: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Enrollment",
       default: null,
-      index: true,
     },
 
     subscription: {
@@ -85,36 +84,36 @@ const paymentSchema = new mongoose.Schema(
     },
 
     installmentNumber: {
-  type: Number,
-  default: null,
-  min: 1,
-  validate: {
-    validator: function (value) {
-      return (
-        value === null ||
-        value === undefined ||
-        Number.isInteger(value)
-      );
+      type: Number,
+      default: null,
+      min: 1,
+      validate: {
+        validator(value) {
+          return (
+            value === null ||
+            value === undefined ||
+            Number.isInteger(value)
+          );
+        },
+        message: "Installment number must be a whole number",
+      },
     },
-    message: "Installment number must be a whole number",
-  },
-},
 
-totalInstallments: {
-  type: Number,
-  default: null,
-  min: 1,
-  validate: {
-    validator: function (value) {
-      return (
-        value === null ||
-        value === undefined ||
-        Number.isInteger(value)
-      );
+    totalInstallments: {
+      type: Number,
+      default: null,
+      min: 1,
+      validate: {
+        validator(value) {
+          return (
+            value === null ||
+            value === undefined ||
+            Number.isInteger(value)
+          );
+        },
+        message: "Total installments must be a whole number",
+      },
     },
-    message: "Total installments must be a whole number",
-  },
-},
 
     // ── Payment gateway ────────────────────────────────
     gateway: {
@@ -233,48 +232,69 @@ paymentSchema.pre("validate", function () {
         "A valid course installment number and total are required."
       );
     }
-  } else if (
-    this.installmentNumber !== null &&
-    this.installmentNumber !== undefined
+
+    return;
+  }
+
+  // Non-installment payments must not contain installment numbers.
+  if (
+    (this.installmentNumber !== null &&
+      this.installmentNumber !== undefined) ||
+    (this.totalInstallments !== null &&
+      this.totalInstallments !== undefined)
   ) {
     this.invalidate(
       "installmentNumber",
-      "Installment number must be null for a non-installment payment."
+      "Installment details must be null for a non-installment payment."
     );
   }
 });
 
 // ── Indexes ──────────────────────────────────────────────
+
+// Student payment history.
 paymentSchema.index({ student: 1, createdAt: -1 });
+
+// Course payment reporting.
 paymentSchema.index({ course: 1, status: 1 });
-paymentSchema.index({ enrollment: 1, installmentNumber: 1 });
+
+// Enrollment installment lookup.
+paymentSchema.index(
+  { enrollment: 1, installmentNumber: 1 },
+  { name: "payment_enrollment_installment_lookup" }
+);
+
+// Gateway payment monitoring.
 paymentSchema.index({ gateway: 1, status: 1 });
+
+// Successful payment reporting.
 paymentSchema.index({ paidAt: -1 });
-// Only one pending payment per enrollment installment.
+
+// Only one pending course payment per student, course,
+// payment type and installment number.
+//
+// For full payments:
+// isInstallment = false, installmentNumber = null.
+//
+// For installment payments:
+// isInstallment = true, installmentNumber = 1, 2, 3...
+//
+// This works even when enrollment is still null.
 paymentSchema.index(
   {
-    enrollment: 1,
+    student: 1,
+    course: 1,
+    type: 1,
+    isInstallment: 1,
     installmentNumber: 1,
   },
   {
+    name: "unique_pending_course_payment",
     unique: true,
     partialFilterExpression: {
       status: PAYMENT_STATUS.PENDING,
-      isInstallment: true,
-    },
-  }
-);
-
-// Only one pending full-payment transaction per enrollment.
-paymentSchema.index(
-  {
-    enrollment: 1,
-  },
-  {
-    unique: true,
-    partialFilterExpression: {
-      status: PAYMENT_STATUS.PENDING,
-      isInstallment: false,
+      type: PAYMENT_TYPES.COURSE,
+      course: { $type: "objectId" },
     },
   }
 );
@@ -285,3 +305,4 @@ paymentSchema.index(
 const Payment = mongoose.model("Payment", paymentSchema);
 
 export default Payment;
+
