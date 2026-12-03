@@ -1,19 +1,40 @@
+
 import express from "express";
+
 import {
-  subscribe, verifyPaymentCallback, getPaymentHistory,
-  getReceipt, getSubscription,
+  initializeCoursePayment,
+  verifyCoursePayment,
+  getPaymentHistory,
+  getReceipt,
 } from "../../controllers/student/paymentController.js";
+
 import authenticate from "../../middlewares/auth/authenticate.js";
 import isStudent from "../../middlewares/auth/isStudent.js";
 import { paymentLimiter } from "../../middlewares/security/rateLimiter.js";
 
 const router = express.Router();
+
 router.use(authenticate, isStudent);
 
-router.post("/subscribe", paymentLimiter, subscribe);
-router.post("/verify", verifyPaymentCallback);
+// Initialize full or installment course payment
+router.post(
+  "/courses/:courseId/initialize",
+  paymentLimiter,
+  initializeCoursePayment
+);
+
+// Verify Paystack course payment
+router.post(
+  "/verify",
+  paymentLimiter,
+  verifyCoursePayment
+);
+
+// Payment history
 router.get("/history", getPaymentHistory);
+
+// Payment receipt
 router.get("/receipts/:id", getReceipt);
-router.get("/subscription", getSubscription);
 
 export default router;
+
