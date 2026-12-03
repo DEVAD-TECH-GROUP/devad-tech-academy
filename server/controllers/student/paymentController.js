@@ -942,6 +942,18 @@ export const initializeCoursePayment = asyncHandler(
     // CREATE PAYMENT RECORD
     // --------------------------------------------------------
 
+console.log("PAYMENT INSTALLMENT DEBUG:", {
+  isInstallment,
+  installmentNumber,
+  totalInstallments,
+  installmentNumberType: typeof installmentNumber,
+  totalInstallmentsType: typeof totalInstallments,
+  installmentNumberIsInteger: Number.isInteger(installmentNumber),
+  totalInstallmentsIsInteger: Number.isInteger(totalInstallments),
+  enrollmentId: enrollment._id,
+  installmentPlan: enrollment.installmentPlan,
+});
+
     const payment = await Payment.create({
       student: user._id,
       course: course._id,
