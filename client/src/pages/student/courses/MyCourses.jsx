@@ -28,6 +28,107 @@ import {
 } from "../../../utils/courseHelpers";
 
 // ------------------------------------------------------------
+// PAYMENT HELPERS
+// ------------------------------------------------------------
+
+const getPendingPayment = (item) =>
+  item?.pendingPayment ||
+  item?.payment ||
+  item?.pendingTransaction ||
+  item?.enrollment?.pendingPayment ||
+  null;
+
+const toValidAmount = (...values) => {
+  for (const value of values) {
+    if (value === null || value === undefined || value === "") continue;
+
+    const amount = Number(value);
+
+    if (Number.isFinite(amount) && amount >= 0) {
+      return amount;
+    }
+  }
+
+  return null;
+};
+
+// Actual amount saved for this particular pending transaction.
+// Never use the current course price as a fallback.
+const getPendingAmount = (payment, enrollment) => {
+  const savedAmount = toValidAmount(
+    payment?.finalAmount,
+    payment?.amount,
+    payment?.metadata?.finalAmount,
+    payment?.metadata?.checkoutSnapshot?.finalAmount,
+  );
+
+  if (savedAmount !== null) return savedAmount;
+
+  // Legacy enrollment-based pending installment records.
+  if (enrollment) {
+    const mode = enrollment.paymentMode;
+
+    if (mode === "installments") {
+      return toValidAmount(
+        getNextInstallment(enrollment)?.amount,
+        getRemainingAmount(enrollment),
+      );
+    }
+
+    return toValidAmount(getRemainingAmount(enrollment));
+  }
+
+  return null;
+};
+
+// The original full course price saved when checkout started.
+// This is deliberately separate from the amount being paid today.
+const getOriginalCoursePrice = (payment, enrollment) => {
+  const snapshot = payment?.metadata?.checkoutSnapshot || {};
+  const priceSnapshot =
+    snapshot.priceSnapshot ||
+    snapshot.coursePriceSnapshot ||
+    payment?.priceSnapshot ||
+    enrollment?.priceSnapshot ||
+    {};
+
+  const savedCourse = snapshot.course || {};
+
+  return toValidAmount(
+    snapshot.effectivePrice,
+    snapshot.coursePrice,
+    snapshot.originalCoursePrice,
+    snapshot.price,
+    snapshot.priceAtCheckout,
+    snapshot.finalCoursePrice,
+    snapshot.course?.effectivePrice,
+    snapshot.course?.price,
+    snapshot.course?.finalPrice,
+    priceSnapshot.effectivePrice,
+    priceSnapshot.coursePrice,
+    priceSnapshot.originalPrice,
+    priceSnapshot.finalPrice,
+    priceSnapshot.price,
+    savedCourse.effectivePrice,
+    savedCourse.price,
+    enrollment?.coursePriceSnapshot?.effectivePrice,
+    enrollment?.coursePriceSnapshot?.price,
+    enrollment?.coursePriceSnapshot?.finalPrice,
+  );
+};
+
+const getPendingMode = (payment, enrollment) =>
+  payment?.metadata?.paymentMode ||
+  payment?.paymentMode ||
+  enrollment?.paymentMode ||
+  "full";
+
+const hasDifferentPrice = (originalPrice, currentPrice) =>
+  originalPrice !== null &&
+  currentPrice !== null &&
+  Math.abs(originalPrice - currentPrice) > 0.009;
+
+// ------------------------------------------------------------
 // SMALL COMPONENTS
 // ------------------------------------------------------------
 
@@ -80,10 +181,15 @@ function CardShell({ children }) {
   );
 }
 
+// ------------------------------------------------------------
+// ENROLLED CARD
+// ------------------------------------------------------------
+
 function EnrolledCard({ course, enrollment, onOpen }) {
   const progress = Number(enrollment?.progress || 0);
   const access = enrollment?.courseAccess || {};
   const plan = enrollment?.installmentPlan;
+
   const free = isFreeCourse(course) || enrollment?.paymentMode === "free";
 
   const hasFullAccess = Boolean(
@@ -92,10 +198,12 @@ function EnrolledCard({ course, enrollment, onOpen }) {
 
   const paidInstallments = Number(plan?.paidInstallments || 0);
   const totalInstallments = Number(plan?.totalInstallments || 0);
-
   const nextInstallment = getNextInstallment(enrollment);
+
   const needsNextPayment =
     enrollment?.paymentMode === "installments" && !hasFullAccess;
+
+  const remaining = getRemainingAmount(enrollment);
 
   return (
     <CardShell>
@@ -106,7 +214,7 @@ function EnrolledCard({ course, enrollment, onOpen }) {
 
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-muted">Payment</span>
+            <span className="text-xs text-muted">Payment status</span>
 
             <span
               className={`text-xs font-semibold ${
@@ -120,8 +228,7 @@ function EnrolledCard({ course, enrollment, onOpen }) {
           {needsNextPayment && (
             <div className="bg-background rounded-xl p-3 space-y-2">
               <div className="flex items-center justify-between text-xs">
-                <span className="text-muted">Installments</span>
-
+                <span className="text-muted">Installments paid</span>
                 <span className="font-semibold text-text">
                   {paidInstallments} / {totalInstallments}
                 </span>
@@ -134,10 +241,9 @@ function EnrolledCard({ course, enrollment, onOpen }) {
               />
 
               <div className="flex justify-between text-xs">
-                <span className="text-muted">Remaining</span>
-
+                <span className="text-muted">Remaining balance</span>
                 <span className="font-semibold text-text">
-                  {formatNaira(getRemainingAmount(enrollment))}
+                  {formatNaira(remaining)}
                 </span>
               </div>
             </div>
@@ -146,7 +252,6 @@ function EnrolledCard({ course, enrollment, onOpen }) {
           {access.totalStages > 0 && !hasFullAccess && (
             <div className="flex items-center justify-between text-xs">
               <span className="text-muted">Stages unlocked</span>
-
               <span className="font-semibold text-text">
                 {access.unlockedStages || 0} / {access.totalStages}
               </span>
@@ -155,8 +260,7 @@ function EnrolledCard({ course, enrollment, onOpen }) {
 
           <div>
             <div className="flex items-center justify-between text-xs mb-2">
-              <span className="text-muted">Progress</span>
-
+              <span className="text-muted">Learning progress</span>
               <span className="font-semibold text-text">{progress}%</span>
             </div>
 
@@ -189,13 +293,26 @@ function EnrolledCard({ course, enrollment, onOpen }) {
   );
 }
 
-function PendingCard({ course, enrollment, onOpen }) {
-  const mode = enrollment?.paymentMode;
-  const amount =
-    mode === "installments"
-      ? getNextInstallment(enrollment)?.amount ||
-        getRemainingAmount(enrollment, getEffectivePrice(course))
-      : getRemainingAmount(enrollment, getEffectivePrice(course));
+// ------------------------------------------------------------
+// PENDING PAYMENT CARD
+// ------------------------------------------------------------
+
+function PendingCard({ course, enrollment, payment, onOpen }) {
+  const amount = getPendingAmount(payment, enrollment);
+  const mode = getPendingMode(payment, enrollment);
+
+  const originalCoursePrice = getOriginalCoursePrice(payment, enrollment);
+  const currentCoursePrice = getEffectivePrice(course);
+
+  const priceChanged = hasDifferentPrice(
+    originalCoursePrice,
+    currentCoursePrice,
+  );
+
+  const isInstallment = mode === "installments";
+
+  const installmentNumber = payment?.installmentNumber;
+  const totalInstallments = payment?.totalInstallments;
 
   return (
     <CardShell>
@@ -205,30 +322,98 @@ function PendingCard({ course, enrollment, onOpen }) {
         <CourseHeading course={course} onClick={onOpen} />
 
         <div className="bg-yellow-500/10 border border-yellow-500/20 rounded-xl p-3 mb-3">
-          <p className="text-xs font-semibold text-text">Awaiting payment</p>
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-yellow-500" />
+            <p className="text-xs font-semibold text-text">
+              Payment not completed
+            </p>
+          </div>
 
-          <p className="text-[11px] text-muted mt-0.5">
-            You'll be enrolled as soon as your payment is confirmed.
+          <p className="text-[11px] text-muted mt-1">
+            Your payment is waiting to be completed. You are not enrolled until
+            payment is successfully confirmed.
           </p>
         </div>
 
-        <div className="flex items-center justify-between text-xs mb-3">
-          <span className="text-muted">Amount due</span>
+        <div className="bg-background rounded-xl p-3 mb-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-muted">
+              {isInstallment
+                ? "Pending installment amount"
+                : "Your checkout amount"}
+            </span>
 
-          <span className="font-bold text-text">{formatNaira(amount)}</span>
+            <span className="text-lg font-bold text-text">
+              {amount !== null ? formatNaira(amount) : "Not available"}
+            </span>
+          </div>
+
+          {amount === null && (
+            <p className="text-[11px] text-muted">
+              Continue to your existing checkout to confirm the saved payment
+              amount.
+            </p>
+          )}
+
+          {isInstallment && (
+            <div className="border-t border-border pt-2 flex items-center justify-between text-xs">
+              <span className="text-muted">Payment plan</span>
+              <span className="font-semibold text-text">
+                {installmentNumber && totalInstallments
+                  ? `Installment ${installmentNumber} of ${totalInstallments}`
+                  : "Installment payment"}
+              </span>
+            </div>
+          )}
         </div>
+
+        {priceChanged && (
+          <div className="rounded-xl border border-yellow-500/30 bg-yellow-500/5 p-3 mb-3">
+            <p className="text-xs font-semibold text-text">
+              The course price has changed
+            </p>
+
+            <div className="mt-2 space-y-2">
+              <div className="flex justify-between items-center gap-2 text-xs">
+                <span className="text-muted">
+                  Price when you started checkout
+                </span>
+                <span className="font-semibold text-text">
+                  {formatNaira(originalCoursePrice)}
+                </span>
+              </div>
+
+              <div className="flex justify-between items-center gap-2 text-xs">
+                <span className="text-muted">Current advertised price</span>
+                <span className="font-semibold text-text">
+                  {formatNaira(currentCoursePrice)}
+                </span>
+              </div>
+            </div>
+
+            <p className="text-[11px] text-muted mt-2">
+              These prices are shown separately so you can distinguish your
+              original checkout from the course's current price. Your pending
+              payment amount is shown above.
+            </p>
+          </div>
+        )}
 
         <button
           type="button"
           onClick={onOpen}
           className="w-full py-2.5 rounded-xl text-xs font-semibold transition bg-accent text-white hover:bg-accent/90"
         >
-          Complete Payment
+          Continue Payment
         </button>
       </div>
     </CardShell>
   );
 }
+
+// ------------------------------------------------------------
+// BROWSE CARD
+// ------------------------------------------------------------
 
 function BrowseCard({ course, status, onOpen }) {
   const price = getEffectivePrice(course);
@@ -251,6 +436,18 @@ function BrowseCard({ course, status, onOpen }) {
           </span>
         </div>
 
+        {status === "pending" && (
+          <p className="text-[11px] text-muted mb-3">
+            You have an existing checkout for this course.
+          </p>
+        )}
+
+        {status === "enrolled" && (
+          <p className="text-[11px] text-green-500 mb-3">
+            You already have access to this course.
+          </p>
+        )}
+
         <button
           type="button"
           onClick={onOpen}
@@ -263,7 +460,7 @@ function BrowseCard({ course, status, onOpen }) {
           {status === "enrolled"
             ? "Open Course"
             : status === "pending"
-              ? "Complete Payment"
+              ? "View Existing Payment"
               : free
                 ? "View & Enroll"
                 : "View Course"}
@@ -290,7 +487,7 @@ export default function MyCourses() {
   const [loadingBrowse, setLoadingBrowse] = useState(false);
 
   // ----------------------------------------------------------
-  // FETCH ENROLLMENTS (once)
+  // FETCH ENROLLMENTS AND PENDING PAYMENTS
   // ----------------------------------------------------------
 
   useEffect(() => {
@@ -325,7 +522,7 @@ export default function MyCourses() {
   }, []);
 
   // ----------------------------------------------------------
-  // FETCH BROWSE (on tab / search)
+  // FETCH BROWSE
   // ----------------------------------------------------------
 
   useEffect(() => {
@@ -362,7 +559,7 @@ export default function MyCourses() {
   }, [tab, search]);
 
   // ----------------------------------------------------------
-  // SPLIT: ENROLLED (paid) vs PENDING (unpaid)
+  // SPLIT ENROLLED AND PENDING
   // ----------------------------------------------------------
 
   const { enrolled, pending } = useMemo(() => {
@@ -374,10 +571,20 @@ export default function MyCourses() {
 
       if (!course?._id) return;
 
+      const payment = getPendingPayment(item);
+
       if (isPaidEnrollment(enrollment, course)) {
         paid.push({ course, enrollment });
-      } else if (isPendingEnrollment(enrollment, course)) {
-        unpaid.push({ course, enrollment });
+        return;
+      }
+
+      if (
+        isPendingEnrollment(enrollment, course) ||
+        payment?.status === "pending"
+      ) {
+        // Keep the original item so the pending card can access all
+        // payment details returned by the existing API response.
+        unpaid.push({ item, course, enrollment, payment });
       }
     });
 
@@ -398,6 +605,10 @@ export default function MyCourses() {
     return map;
   }, [enrolled, pending]);
 
+  // ----------------------------------------------------------
+  // SEARCH FILTER
+  // ----------------------------------------------------------
+
   const filterBySearch = (list) => {
     const query = search.trim().toLowerCase();
 
@@ -412,13 +623,11 @@ export default function MyCourses() {
 
   const visibleEnrolled = useMemo(
     () => filterBySearch(enrolled),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [enrolled, search],
   );
 
   const visiblePending = useMemo(
     () => filterBySearch(pending),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [pending, search],
   );
 
@@ -427,7 +636,9 @@ export default function MyCourses() {
   // ----------------------------------------------------------
 
   const openCourse = (course) => {
-    if (course?._id) navigate(`/student/courses/${course._id}`);
+    if (course?._id) {
+      navigate(`/student/courses/${course._id}`);
+    }
   };
 
   const goBrowse = () => {
@@ -461,7 +672,7 @@ export default function MyCourses() {
             message={
               search.trim()
                 ? "No enrolled course matches your search."
-                : "You're enrolled in a course once your payment succeeds. Find a course to get started."
+                : "Courses appear here after your payment is successfully confirmed. Browse available courses to get started."
             }
             action={goBrowse}
             actionLabel="Browse Courses"
@@ -478,12 +689,13 @@ export default function MyCourses() {
               className="w-full text-left rounded-2xl border border-yellow-500/30 bg-yellow-500/5 p-4 hover:border-yellow-500/50 transition"
             >
               <p className="text-sm font-semibold text-text">
-                {pending.length} course{pending.length > 1 ? "s" : ""} awaiting
-                payment
+                {pending.length} payment
+                {pending.length > 1 ? "s" : ""} awaiting completion
               </p>
 
               <p className="text-xs text-muted mt-0.5">
-                Complete payment to get enrolled. Tap to review.
+                These courses are not yet enrolled. Complete payment to get
+                access.
               </p>
             </button>
           )}
@@ -510,7 +722,7 @@ export default function MyCourses() {
           <EmptyState
             icon="✅"
             title="No pending payments"
-            message="You have no courses waiting for payment."
+            message="You have no incomplete course checkouts. When you start a payment but do not finish it, it will appear here."
             action={goBrowse}
             actionLabel="Browse Courses"
           />
@@ -518,15 +730,27 @@ export default function MyCourses() {
       }
 
       return (
-        <div className={grid}>
-          {visiblePending.map(({ course, enrollment }) => (
-            <PendingCard
-              key={enrollment?._id || course._id}
-              course={course}
-              enrollment={enrollment}
-              onOpen={() => openCourse(course)}
-            />
-          ))}
+        <div className="space-y-3">
+          <div className="rounded-xl border border-yellow-500/20 bg-yellow-500/5 p-3">
+            <p className="text-xs text-muted">
+              These are payments you started but have not completed. Your
+              pending payment amount is kept separate from the course's current
+              advertised price.
+            </p>
+          </div>
+
+          <div className={grid}>
+            {visiblePending.map(({ item, course, enrollment, payment }) => (
+              <PendingCard
+                key={payment?._id || enrollment?._id || course._id}
+                item={item}
+                course={course}
+                enrollment={enrollment}
+                payment={payment}
+                onOpen={() => openCourse(course)}
+              />
+            ))}
+          </div>
         </div>
       );
     }
@@ -561,16 +785,18 @@ export default function MyCourses() {
     );
   };
 
+  // ----------------------------------------------------------
+  // RENDER
+  // ----------------------------------------------------------
+
   return (
     <div className="space-y-5 fi">
-      {/* HEADER */}
-
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h1 className="dsp text-xl font-bold text-text">My Courses</h1>
 
           <p className="text-xs text-muted mt-1">
-            Your learning, payments and course access in one place.
+            Manage your learning, pending payments and available courses.
           </p>
         </div>
 
@@ -581,8 +807,6 @@ export default function MyCourses() {
           + Explore Courses
         </button>
       </div>
-
-      {/* TABS */}
 
       <Tabs
         tabs={[
@@ -605,8 +829,6 @@ export default function MyCourses() {
         active={tab}
         onChange={setTab}
       />
-
-      {/* SEARCH */}
 
       <SearchBar onSearch={setSearch} placeholder="Search courses..." />
 

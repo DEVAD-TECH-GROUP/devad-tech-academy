@@ -17,6 +17,7 @@ import passwordRoutes from "./routes/auth/passwordRoutes.js";
 // Public routes
 import publicCourseRoutes from "./routes/public/courseRoute.js";
 import liveKitWebhookRoutes from "./routes/webhooks/liveKitWebhookRoutes.js";
+import paystackWebhookRoutes from "./routes/payment/webhookRoutes.js";
 
 // Super Admin routes
 import dashboardRoutes from "./routes/superadmin/dashboardRoutes.js";
@@ -51,10 +52,9 @@ import aiRoutes from "./routes/superadmin/aiRoutes.js";
 import notificationRoutes from "./routes/superadmin/notificationRoutes.js";
 import courseThumbnailRoutes from "./routes/superadmin/courseThumbnailRoutes.js";
 
-
 // Instructor routes
 import instructorApplicationRoutes from "./routes/instructor/instructorApplicationRoutes.js";
-import instructorCategories from "./routes/instructor/categoryRoutes.js"
+import instructorCategories from "./routes/instructor/categoryRoutes.js";
 import instructorDashboardRoutes from "./routes/instructor/dashboardRoutes.js";
 import instructorCourseRoutes from "./routes/instructor/courseRoutes.js";
 import instructorModuleRoutes from "./routes/instructor/moduleRoutes.js";
@@ -112,7 +112,6 @@ import { notFound } from "./middlewares/error/notFound.js";
 
 const app = express();
 
-
 app.use((req, res, next) => {
   console.log("🌐 ================================");
   console.log("🌐 REQUEST RECEIVED");
@@ -134,6 +133,19 @@ app.set("trust proxy", 1);
 // ── Security middlewares ──────────────────────────────────
 
 app.use(helmet());
+
+// ── Paystack webhook ──────────────────────────────────────
+//
+// Mounted BEFORE the general rate limiter, CORS and the global
+// body parser:
+//   - server-to-server call from Paystack, so no CORS needed
+//   - must not be throttled by the 100 req / 15 min limiter
+//   - parses its own body and keeps req.rawBody for the signature
+//
+// Authenticity is enforced by the x-paystack-signature check
+// inside paystackWebhook.
+
+app.use("/api/webhooks/paystack", paystackWebhookRoutes);
 
 // ── General rate limiting ─────────────────────────────────
 
@@ -157,10 +169,7 @@ app.use(
     origin: env.CLIENT_URL,
     credentials: true,
     methods: ["GET", "POST", "PUT", "DELETE", "PATCH"],
-    allowedHeaders: [
-      "Content-Type",
-      "Authorization",
-    ],
+    allowedHeaders: ["Content-Type", "Authorization"],
   })
 );
 
@@ -220,412 +229,100 @@ app.use("/api/authpassword", passwordRoutes);
 
 // ── Public routes ─────────────────────────────────────────
 
-app.use(
-  "/api/courses",
-  publicCourseRoutes
-);
+app.use("/api/courses", publicCourseRoutes);
 
 // ============================================================
 // SUPER ADMIN ROUTES
 // ============================================================
 
-app.use(
-  "/api/superadmin/dashboard",
-  dashboardRoutes
-);
-
-app.use(
-  "/api/superadmin/users",
-  userRoutes
-);
-
-app.use(
-  "/api/superadmin/instructors",
-  instructorRoutes
-);
-
-app.use(
-  "/api/superadmin/students",
-  studentRoutes
-);
-
-app.use(
-  "/api/superadmin/courses",
-  courseRoutes
-);
-
-app.use(
-  "/api/superadmin/course-thumbnails",
-  courseThumbnailRoutes
-);
-
-app.use(
-  "/api/superadmin/categories",
-  categoryRoutes
-);
-
-app.use(
-  "/api/superadmin/learning-paths",
-  learningPathRoutes
-);
-
-app.use(
-  "/api/superadmin/live-classes",
-  liveClassRoutes
-);
-
-app.use(
-  "/api/superadmin/assignments",
-  assignmentRoutes
-);
-
-app.use(
-  "/api/superadmin/quizzes",
-  quizRoutes
-);
-
-app.use(
-  "/api/superadmin/projects",
-  projectRoutes
-);
-
-app.use(
-  "/api/superadmin/certificates",
-  certificateRoutes
-);
-
-app.use(
-  "/api/superadmin/payments",
-  paymentRoutes
-);
-
-app.use(
-  "/api/superadmin/refunds",
-  refundRoutes
-);
-
-app.use(
-  "/api/superadmin/coupons",
-  couponRoutes
-);
-
-app.use(
-  "/api/superadmin/payouts",
-  payoutRoutes
-);
-
-app.use(
-  "/api/superadmin/financial",
-  financialRoutes
-);
-
-app.use(
-  "/api/superadmin/analytics",
-  analyticsRoutes
-);
-
-app.use(
-  "/api/superadmin/reports",
-  reportRoutes
-);
-
-app.use(
-  "/api/superadmin/content",
-  contentRoutes
-);
-
-app.use(
-  "/api/superadmin/communication",
-  communicationRoutes
-);
-
-app.use(
-  "/api/superadmin/community",
-  communityRoutes
-);
-
-app.use(
-  "/api/superadmin/reviews",
-  reviewRoutes
-);
-
-app.use(
-  "/api/superadmin/support",
-  supportRoutes
-);
-
-app.use(
-  "/api/superadmin/roles",
-  roleRoutes
-);
-
-app.use(
-  "/api/superadmin/audit",
-  auditRoutes
-);
-
-app.use(
-  "/api/superadmin/integrations",
-  integrationRoutes
-);
-
-app.use(
-  "/api/superadmin/settings",
-  settingRoutes
-);
-
-app.use(
-  "/api/superadmin/ai",
-  aiRoutes
-);
-
-app.use(
-  "/api/superadmin/notifications",
-  notificationRoutes
-);
+app.use("/api/superadmin/dashboard", dashboardRoutes);
+app.use("/api/superadmin/users", userRoutes);
+app.use("/api/superadmin/instructors", instructorRoutes);
+app.use("/api/superadmin/students", studentRoutes);
+app.use("/api/superadmin/courses", courseRoutes);
+app.use("/api/superadmin/course-thumbnails", courseThumbnailRoutes);
+app.use("/api/superadmin/categories", categoryRoutes);
+app.use("/api/superadmin/learning-paths", learningPathRoutes);
+app.use("/api/superadmin/live-classes", liveClassRoutes);
+app.use("/api/superadmin/assignments", assignmentRoutes);
+app.use("/api/superadmin/quizzes", quizRoutes);
+app.use("/api/superadmin/projects", projectRoutes);
+app.use("/api/superadmin/certificates", certificateRoutes);
+app.use("/api/superadmin/payments", paymentRoutes);
+app.use("/api/superadmin/refunds", refundRoutes);
+app.use("/api/superadmin/coupons", couponRoutes);
+app.use("/api/superadmin/payouts", payoutRoutes);
+app.use("/api/superadmin/financial", financialRoutes);
+app.use("/api/superadmin/analytics", analyticsRoutes);
+app.use("/api/superadmin/reports", reportRoutes);
+app.use("/api/superadmin/content", contentRoutes);
+app.use("/api/superadmin/communication", communicationRoutes);
+app.use("/api/superadmin/community", communityRoutes);
+app.use("/api/superadmin/reviews", reviewRoutes);
+app.use("/api/superadmin/support", supportRoutes);
+app.use("/api/superadmin/roles", roleRoutes);
+app.use("/api/superadmin/audit", auditRoutes);
+app.use("/api/superadmin/integrations", integrationRoutes);
+app.use("/api/superadmin/settings", settingRoutes);
+app.use("/api/superadmin/ai", aiRoutes);
+app.use("/api/superadmin/notifications", notificationRoutes);
 
 // ============================================================
 // INSTRUCTOR ROUTES
 // ============================================================
 
-app.use(
-  "/api/instructor",
-  instructorApplicationRoutes
-);
-
-app.use(
-  "/api/instructor/categories",
-  instructorCategories
-);
-
-app.use(
-  "/api/instructor/dashboard",
-  instructorDashboardRoutes
-);
-
-app.use(
-  "/api/instructor/courses",
-  instructorCourseRoutes
-);
-
-app.use(
-  "/api/instructor/modules",
-  instructorModuleRoutes
-);
-
-app.use(
-  "/api/instructor/lessons",
-  instructorLessonRoutes
-);
-
-app.use(
-  "/api/instructor/resources",
-  instructorResourceRoutes
-);
-
-app.use(
-  "/api/instructor/students",
-  instructorStudentRoutes
-);
-
-app.use(
-  "/api/instructor/assignments",
-  instructorAssignmentRoutes
-);
-
-app.use(
-  "/api/instructor/quizzes",
-  instructorQuizRoutes
-);
-
-app.use(
-  "/api/instructor/projects",
-  instructorProjectRoutes
-);
-
-app.use(
-  "/api/instructor/live-classes",
-  instructorLiveClassRoutes
-);
-
-app.use(
-  "/api/instructor/discussions",
-  instructorDiscussionRoutes
-);
-
-app.use(
-  "/api/instructor/announcements",
-  instructorAnnouncementRoutes
-);
-
-app.use(
-  "/api/instructor/certificates",
-  instructorCertificateRoutes
-);
-
-app.use(
-  "/api/instructor/earnings",
-  instructorEarningsRoutes
-);
-
-app.use(
-  "/api/instructor/analytics",
-  instructorAnalyticsRoutes
-);
-
-app.use(
-  "/api/instructor/reviews",
-  instructorReviewRoutes
-);
-
-app.use(
-  "/api/instructor/resource-library",
-  instructorResourceLibraryRoutes
-);
-
-app.use(
-  "/api/instructor/ai",
-  instructorAiRoutes
-);
-
-app.use(
-  "/api/instructor/referral",
-  instructorReferralRoutes
-);
-
-app.use(
-  "/api/instructor/messages",
-  instructorMessageRoutes
-);
-
-app.use(
-  "/api/instructor/notifications",
-  instructorNotificationRoutes
-);
-
-app.use(
-  "/api/instructor/profile",
-  instructorProfileRoutes
-);
+app.use("/api/instructor", instructorApplicationRoutes);
+app.use("/api/instructor/categories", instructorCategories);
+app.use("/api/instructor/dashboard", instructorDashboardRoutes);
+app.use("/api/instructor/courses", instructorCourseRoutes);
+app.use("/api/instructor/modules", instructorModuleRoutes);
+app.use("/api/instructor/lessons", instructorLessonRoutes);
+app.use("/api/instructor/resources", instructorResourceRoutes);
+app.use("/api/instructor/students", instructorStudentRoutes);
+app.use("/api/instructor/assignments", instructorAssignmentRoutes);
+app.use("/api/instructor/quizzes", instructorQuizRoutes);
+app.use("/api/instructor/projects", instructorProjectRoutes);
+app.use("/api/instructor/live-classes", instructorLiveClassRoutes);
+app.use("/api/instructor/discussions", instructorDiscussionRoutes);
+app.use("/api/instructor/announcements", instructorAnnouncementRoutes);
+app.use("/api/instructor/certificates", instructorCertificateRoutes);
+app.use("/api/instructor/earnings", instructorEarningsRoutes);
+app.use("/api/instructor/analytics", instructorAnalyticsRoutes);
+app.use("/api/instructor/reviews", instructorReviewRoutes);
+app.use("/api/instructor/resource-library", instructorResourceLibraryRoutes);
+app.use("/api/instructor/ai", instructorAiRoutes);
+app.use("/api/instructor/referral", instructorReferralRoutes);
+app.use("/api/instructor/messages", instructorMessageRoutes);
+app.use("/api/instructor/notifications", instructorNotificationRoutes);
+app.use("/api/instructor/profile", instructorProfileRoutes);
 
 // ============================================================
 // STUDENT ROUTES
 // ============================================================
 
-app.use(
-  "/api/student/dashboard",
-  studentDashboardRoutes
-);
-
-app.use(
-  "/api/student/courses",
-  studentCourseRoutes
-);
-
-app.use(
-  "/api/student/lessons",
-  studentLessonRoutes
-);
-
-app.use(
-  "/api/student/assignments",
-  studentAssignmentRoutes
-);
-
-app.use(
-  "/api/student/quizzes",
-  studentQuizRoutes
-);
-
-app.use(
-  "/api/student/projects",
-  studentProjectRoutes
-);
-
-app.use(
-  "/api/student/live-classes",
-  studentLiveClassRoutes
-);
-
-app.use(
-  "/api/student/progress",
-  studentProgressRoutes
-);
-
-app.use(
-  "/api/student/certificates",
-  studentCertificateRoutes
-);
-
-app.use(
-  "/api/student/achievements",
-  studentAchievementRoutes
-);
-
-app.use(
-  "/api/student/discussions",
-  studentDiscussionRoutes
-);
-
-app.use(
-  "/api/student/messages",
-  studentMessageRoutes
-);
-
-app.use(
-  "/api/student/notifications",
-  studentNotificationRoutes
-);
-
-app.use(
-  "/api/student/payments",
-  studentPaymentRoutes
-);
-
-app.use(
-  "/api/student/referral",
-  studentReferralRoutes
-);
-
-app.use(
-  "/api/student/reviews",
-  studentReviewRoutes
-);
-
-app.use(
-  "/api/student/portfolio",
-  studentPortfolioRoutes
-);
-
-app.use(
-  "/api/student/career",
-  studentCareerRoutes
-);
-
-app.use(
-  "/api/student/calendar",
-  studentCalendarRoutes
-);
-
-app.use(
-  "/api/student/community",
-  studentCommunityRoutes
-);
-
-app.use(
-  "/api/student/search",
-  studentSearchRoutes
-);
-
-app.use(
-  "/api/student/support",
-  studentSupportRoutes
-);
-
-app.use(
-  "/api/student/profile",
-  studentProfileRoutes
-);
+app.use("/api/student/dashboard", studentDashboardRoutes);
+app.use("/api/student/courses", studentCourseRoutes);
+app.use("/api/student/lessons", studentLessonRoutes);
+app.use("/api/student/assignments", studentAssignmentRoutes);
+app.use("/api/student/quizzes", studentQuizRoutes);
+app.use("/api/student/projects", studentProjectRoutes);
+app.use("/api/student/live-classes", studentLiveClassRoutes);
+app.use("/api/student/progress", studentProgressRoutes);
+app.use("/api/student/certificates", studentCertificateRoutes);
+app.use("/api/student/achievements", studentAchievementRoutes);
+app.use("/api/student/discussions", studentDiscussionRoutes);
+app.use("/api/student/messages", studentMessageRoutes);
+app.use("/api/student/notifications", studentNotificationRoutes);
+app.use("/api/student/payments", studentPaymentRoutes);
+app.use("/api/student/referral", studentReferralRoutes);
+app.use("/api/student/reviews", studentReviewRoutes);
+app.use("/api/student/portfolio", studentPortfolioRoutes);
+app.use("/api/student/career", studentCareerRoutes);
+app.use("/api/student/calendar", studentCalendarRoutes);
+app.use("/api/student/community", studentCommunityRoutes);
+app.use("/api/student/search", studentSearchRoutes);
+app.use("/api/student/support", studentSupportRoutes);
+app.use("/api/student/profile", studentProfileRoutes);
 
 // ── 404 handler ───────────────────────────────────────────
 

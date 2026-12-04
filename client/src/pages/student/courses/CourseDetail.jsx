@@ -8,7 +8,10 @@ import {
   addToWishlist,
 } from "../../../services/student/courseService";
 
-import { initializeCoursePayment } from "../../../services/student/paymentService";
+import {
+  initializeCoursePayment,
+  verifyPayment,
+} from "../../../services/student/paymentService";
 
 import Badge from "../../../components/common/Badge";
 import ProgressBar from "../../../components/common/ProgressBar";
@@ -29,10 +32,114 @@ import {
 } from "../../../utils/courseHelpers";
 
 // ------------------------------------------------------------
-// SMALL COMPONENTS
+// CONSTANTS
 // ------------------------------------------------------------
 
 const STEPS = ["Choose plan", "Pay securely", "Start learning"];
+const VERIFY_ATTEMPTS = 10;
+const VERIFY_DELAY_MS = 3000;
+
+// ------------------------------------------------------------
+// HELPERS
+// ------------------------------------------------------------
+
+const getPendingPayment = (data) =>
+  data?.pendingPayment || data?.payment || data?.pendingTransaction || null;
+
+const toValidAmount = (...values) => {
+  for (const value of values) {
+    if (value === null || value === undefined || value === "") continue;
+
+    const amount = Number(value);
+
+    if (Number.isFinite(amount) && amount >= 0) {
+      return amount;
+    }
+  }
+
+  return null;
+};
+
+// Amount due for the existing transaction.
+// Do not substitute the latest advertised course price.
+const getPendingAmount = (payment, enrollment) => {
+  const savedAmount = toValidAmount(
+    payment?.finalAmount,
+    payment?.amount,
+    payment?.metadata?.finalAmount,
+    payment?.metadata?.checkoutSnapshot?.finalAmount,
+  );
+
+  if (savedAmount !== null) return savedAmount;
+
+  // Fallback only for legacy enrollment-based pending records.
+  if (enrollment) {
+    if (enrollment.paymentMode === "installments") {
+      return toValidAmount(
+        getNextInstallment(enrollment)?.amount,
+        getRemainingAmount(enrollment),
+      );
+    }
+
+    return toValidAmount(getRemainingAmount(enrollment));
+  }
+
+  return null;
+};
+
+// Original full course price saved at checkout.
+const getOriginalCoursePrice = (payment, enrollment) => {
+  const snapshot = payment?.metadata?.checkoutSnapshot || {};
+
+  const priceSnapshot =
+    snapshot.priceSnapshot ||
+    snapshot.coursePriceSnapshot ||
+    payment?.priceSnapshot ||
+    enrollment?.priceSnapshot ||
+    {};
+
+  const savedCourse = snapshot.course || {};
+
+  return toValidAmount(
+    snapshot.effectivePrice,
+    snapshot.coursePrice,
+    snapshot.originalCoursePrice,
+    snapshot.price,
+    snapshot.priceAtCheckout,
+    snapshot.finalCoursePrice,
+    snapshot.course?.effectivePrice,
+    snapshot.course?.price,
+    snapshot.course?.finalPrice,
+    priceSnapshot.effectivePrice,
+    priceSnapshot.coursePrice,
+    priceSnapshot.originalPrice,
+    priceSnapshot.finalPrice,
+    priceSnapshot.price,
+    savedCourse.effectivePrice,
+    savedCourse.price,
+    enrollment?.coursePriceSnapshot?.effectivePrice,
+    enrollment?.coursePriceSnapshot?.price,
+    enrollment?.coursePriceSnapshot?.finalPrice,
+  );
+};
+
+const getPaymentMode = (payment, enrollment) =>
+  payment?.metadata?.paymentMode ||
+  payment?.paymentMode ||
+  enrollment?.paymentMode ||
+  "full";
+
+const hasDifferentPrice = (originalPrice, currentPrice) =>
+  originalPrice !== null &&
+  currentPrice !== null &&
+  Math.abs(originalPrice - currentPrice) > 0.009;
+
+const wait = (milliseconds) =>
+  new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+// ------------------------------------------------------------
+// SMALL COMPONENTS
+// ------------------------------------------------------------
 
 function StepsBar({ current }) {
   return (
@@ -96,7 +203,6 @@ function PlanOption({
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-sm font-semibold text-text">{title}</p>
-
           <p className="text-xs text-muted mt-1">{description}</p>
         </div>
 
@@ -118,7 +224,7 @@ function PlanOption({
 }
 
 // ------------------------------------------------------------
-// ENROLLED PANEL (payment verified)
+// ENROLLED PANEL
 // ------------------------------------------------------------
 
 function EnrolledPanel({
@@ -135,9 +241,11 @@ function EnrolledPanel({
   const mode = enrollment?.paymentMode;
 
   const paidAmount = Number(enrollment?.installmentPlan?.paidAmount || 0);
+
   const paidInstallments = Number(
     enrollment?.installmentPlan?.paidInstallments || 0,
   );
+
   const planTotal =
     Number(enrollment?.installmentPlan?.totalInstallments) ||
     totalInstallments ||
@@ -145,12 +253,14 @@ function EnrolledPanel({
 
   const remaining = getRemainingAmount(enrollment, effectivePrice);
   const nextInstallment = getNextInstallment(enrollment);
-
   const progress = Number(enrollment?.progress || 0);
 
   const accessRevoked = Boolean(access.accessRevoked);
+
+  const free = isFreeCourse(course) || enrollment?.paymentMode === "free";
+
   const hasFullAccess = Boolean(
-    access.hasFullAccess || paymentStatus === "paid" || isFreeCourse(course),
+    access.hasFullAccess || paymentStatus === "paid" || free,
   );
 
   const canLearn =
@@ -166,21 +276,14 @@ function EnrolledPanel({
       <div className="flex items-center justify-between gap-3 mb-4">
         <h2 className="dsp text-sm font-bold text-text">You're enrolled 🎉</h2>
 
-        <Badge
-          variant={
-            paymentStatus === "paid" || isFreeCourse(course)
-              ? "green"
-              : "warning"
-          }
-        >
-          {isFreeCourse(course) ? "Free" : getPaymentLabel(paymentStatus)}
+        <Badge variant={paymentStatus === "paid" || free ? "green" : "warning"}>
+          {free ? "Free" : getPaymentLabel(paymentStatus)}
         </Badge>
       </div>
 
       <div className="mb-4">
         <div className="flex items-center justify-between text-xs mb-2">
           <span className="text-muted">Learning progress</span>
-
           <span className="font-semibold text-text">{progress}%</span>
         </div>
 
@@ -191,7 +294,6 @@ function EnrolledPanel({
         <div className="bg-background rounded-xl p-3 mb-4 space-y-2">
           <div className="flex items-center justify-between text-xs">
             <span className="text-muted">Installments paid</span>
-
             <span className="font-semibold text-text">
               {paidInstallments} of {planTotal}
             </span>
@@ -201,15 +303,13 @@ function EnrolledPanel({
 
           <div className="flex justify-between text-xs pt-1">
             <span className="text-muted">Paid so far</span>
-
             <span className="font-semibold text-text">
               {formatNaira(paidAmount)}
             </span>
           </div>
 
           <div className="flex justify-between text-xs">
-            <span className="text-muted">Remaining</span>
-
+            <span className="text-muted">Remaining balance</span>
             <span className="font-semibold text-text">
               {formatNaira(remaining)}
             </span>
@@ -230,7 +330,7 @@ function EnrolledPanel({
 
         {!hasFullAccess && (
           <p className="text-xs text-muted mt-1">
-            The next stage unlocks once your next installment is verified.
+            Your next stage unlocks after your next installment is confirmed.
           </p>
         )}
       </div>
@@ -280,13 +380,17 @@ function EnrolledPanel({
 }
 
 // ------------------------------------------------------------
-// CHECKOUT PANEL (not enrolled yet)
+// CHECKOUT PANEL
 // ------------------------------------------------------------
 
 function CheckoutPanel({
   isFree,
   locked,
   lockedMode,
+  pendingAmount,
+  originalCoursePrice,
+  currentCoursePrice,
+  priceChanged,
   paymentMode,
   setPaymentMode,
   installmentEnabled,
@@ -325,11 +429,6 @@ function CheckoutPanel({
 
   const selectedMode = locked ? lockedMode : paymentMode;
 
-  const showFull = !locked || lockedMode === "full";
-  const showInstallments = locked
-    ? lockedMode === "installments"
-    : installmentEnabled;
-
   const perInstallment =
     totalInstallments > 0
       ? Math.round((effectivePrice / totalInstallments) * 100) / 100
@@ -340,39 +439,74 @@ function CheckoutPanel({
       <StepsBar current={locked ? 1 : 0} />
 
       <h2 className="dsp text-sm font-bold text-text mb-1">
-        {locked ? "Complete your payment" : "Choose how to pay"}
+        {locked ? "Your payment is awaiting completion" : "Choose how to pay"}
       </h2>
 
-      <p className="text-xs text-muted mb-4">
-        {locked
-          ? "You'll be enrolled automatically as soon as your payment is confirmed."
-          : "You're enrolled once your payment succeeds."}
-      </p>
+      {locked ? (
+        <div className="rounded-xl border border-yellow-500/20 bg-yellow-500/5 p-3 mb-4">
+          <p className="text-xs font-semibold text-text">
+            Existing payment checkout
+          </p>
+
+          <p className="text-xs text-muted mt-1">
+            Continue the payment you already started. Your existing transaction
+            is kept separate from the current advertised course price.
+          </p>
+        </div>
+      ) : (
+        <p className="text-xs text-muted mb-4">
+          Choose your preferred payment method. Your enrollment and course
+          access begin after payment is successfully confirmed.
+        </p>
+      )}
 
       <div className="space-y-3">
-        {showFull && (
-          <PlanOption
-            selected={selectedMode === "full"}
-            disabled={locked}
-            onSelect={() => setPaymentMode("full")}
-            title="Pay in full"
-            description="One payment. Unlock every stage instantly."
-            amount={formatNaira(effectivePrice)}
-          />
+        {!locked && (
+          <>
+            <PlanOption
+              selected={selectedMode === "full"}
+              onSelect={() => setPaymentMode("full")}
+              title="Pay in full"
+              description="One payment. Unlock every stage instantly."
+              amount={formatNaira(effectivePrice)}
+            />
+
+            {installmentEnabled && (
+              <PlanOption
+                selected={selectedMode === "installments"}
+                onSelect={() => setPaymentMode("installments")}
+                title="Pay in installments"
+                description={`${totalInstallments} installments${
+                  interval ? `, ${interval}` : ""
+                }. Content unlocks as you pay.`}
+                amount={formatNaira(perInstallment)}
+                note="per installment"
+              />
+            )}
+          </>
         )}
 
-        {showInstallments && (
-          <PlanOption
-            selected={selectedMode === "installments"}
-            disabled={locked}
-            onSelect={() => setPaymentMode("installments")}
-            title="Pay in installments"
-            description={`${totalInstallments} stages${
-              interval ? `, ${interval}` : ""
-            }. Content unlocks as you pay.`}
-            amount={formatNaira(perInstallment)}
-            note="per installment"
-          />
+        {locked && (
+          <div className="border border-accent/30 bg-accent/5 rounded-xl p-4">
+            <p className="text-sm font-semibold text-text">
+              {selectedMode === "installments"
+                ? "Installment payment"
+                : "Full payment"}
+            </p>
+
+            <p className="text-xs text-muted mt-1">
+              {selectedMode === "installments"
+                ? "Continue the installment transaction you previously started."
+                : "Continue the full payment transaction you previously started."}
+            </p>
+
+            {selectedMode === "installments" && (
+              <p className="text-xs text-muted mt-2">
+                Your existing installment checkout will be continued. The
+                current course price does not replace its saved payment amount.
+              </p>
+            )}
+          </div>
         )}
       </div>
 
@@ -394,23 +528,78 @@ function CheckoutPanel({
         </div>
       )}
 
-      <div className="mt-5 bg-background rounded-xl p-3 flex items-center justify-between">
-        <span className="text-xs text-muted">Pay today</span>
+      {locked && priceChanged && (
+        <div className="rounded-xl border border-yellow-500/30 bg-yellow-500/5 p-3 mt-4">
+          <p className="text-xs font-semibold text-text">
+            The course price has changed
+          </p>
 
-        <span className="text-lg font-bold text-text">
-          {formatNaira(dueNow)}
-        </span>
+          <div className="mt-3 space-y-2">
+            <div className="flex items-center justify-between gap-3 text-xs">
+              <span className="text-muted">
+                Price when you started checkout
+              </span>
+              <span className="font-semibold text-text">
+                {formatNaira(originalCoursePrice)}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 text-xs">
+              <span className="text-muted">Current advertised price</span>
+              <span className="font-semibold text-text">
+                {formatNaira(currentCoursePrice)}
+              </span>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-muted mt-3">
+            The current advertised price is for new checkouts. Your existing
+            payment is based on the saved checkout information shown below.
+          </p>
+        </div>
+      )}
+
+      <div className="mt-5 bg-background rounded-xl p-3">
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-xs text-muted">
+            {locked
+              ? selectedMode === "installments"
+                ? "Pending installment amount"
+                : "Your original checkout amount"
+              : "Pay today"}
+          </span>
+
+          <span className="text-lg font-bold text-text">
+            {dueNow !== null && dueNow !== undefined
+              ? formatNaira(dueNow)
+              : "Not available"}
+          </span>
+        </div>
+
+        {locked && pendingAmount === null && (
+          <p className="text-[11px] text-muted mt-2">
+            The saved amount is not available in the course information.
+            Continue to your existing checkout to confirm the amount before
+            completing payment.
+          </p>
+        )}
+
+        {locked && pendingAmount !== null && (
+          <p className="text-[11px] text-muted mt-2">
+            This is the amount saved for your existing payment.
+          </p>
+        )}
       </div>
 
       <button
         onClick={onPay}
-        disabled={paying}
+        disabled={paying || (locked && pendingAmount === null)}
         className="w-full mt-3 bg-accent hover:bg-accent/90 text-white font-semibold py-3 rounded-xl text-sm transition disabled:opacity-50"
       >
         {paying
           ? "Preparing secure payment..."
           : locked
-            ? "Complete Payment"
+            ? "Continue Existing Payment"
             : "Pay & Enroll"}
       </button>
 
@@ -425,9 +614,6 @@ function CheckoutPanel({
 // ------------------------------------------------------------
 // PAGE
 // ------------------------------------------------------------
-
-const VERIFY_ATTEMPTS = 10;
-const VERIFY_DELAY_MS = 3000;
 
 export default function CourseDetail() {
   const { id } = useParams();
@@ -459,7 +645,6 @@ export default function CourseDetail() {
     const result = getResponseData(response);
 
     setData(result);
-
     return result;
   }, [id]);
 
@@ -491,7 +676,6 @@ export default function CourseDetail() {
 
   // ----------------------------------------------------------
   // CONFIRM PAYMENT AFTER PAYSTACK REDIRECT
-  // Enrollment is only shown once the backend confirms payment.
   // ----------------------------------------------------------
 
   useEffect(() => {
@@ -509,22 +693,45 @@ export default function CourseDetail() {
         attempt++
       ) {
         try {
+          // IMPORTANT:
+          // This calls our authenticated backend endpoint.
+          // The backend verifies the reference directly with Paystack,
+          // checks the transaction and completes enrollment/access.
+          await verifyPayment(paymentReference);
+
+          if (cancelled) return;
+
+          // Fetch the updated course/enrollment after backend verification.
           const result = await fetchCourse();
 
+          if (cancelled) return;
+
           if (isPaidEnrollment(result?.enrollment, result?.course)) {
-            if (!cancelled) {
-              toast.success("Payment confirmed. You're now enrolled!");
-              setVerifying(false);
-              setSearchParams({}, { replace: true });
-            }
+            toast.success("Payment confirmed. You're now enrolled!");
+
+            setVerifying(false);
+            setVerifyFailed(false);
+
+            // Remove Paystack callback parameters from the URL.
+            setSearchParams({}, { replace: true });
 
             return;
           }
-        } catch {
-          // keep retrying
+
+          // Verification may have succeeded while the course response
+          // is still being updated. Retry verification/refresh safely.
+        } catch (error) {
+          if (cancelled) return;
+
+          // A failed verification attempt can be temporary:
+          // Paystack may still be processing, or the network may fail.
+          // The backend verification endpoint is responsible for
+          // validating the reference and preventing duplicate fulfilment.
         }
 
-        await new Promise((resolve) => setTimeout(resolve, VERIFY_DELAY_MS));
+        if (attempt < VERIFY_ATTEMPTS - 1) {
+          await wait(VERIFY_DELAY_MS);
+        }
       }
 
       if (!cancelled) {
@@ -552,6 +759,14 @@ export default function CourseDetail() {
 
   const course = data?.course;
   const enrollment = data?.enrollment || null;
+  const pendingPayment = getPendingPayment(data);
+
+  const pendingAmount = getPendingAmount(pendingPayment, enrollment);
+
+  const originalCoursePrice = getOriginalCoursePrice(
+    pendingPayment,
+    enrollment,
+  );
 
   const thumbnailUrl = getCourseThumbnail(course);
 
@@ -560,7 +775,14 @@ export default function CourseDetail() {
   const isFree = isFreeCourse(course);
 
   const isEnrolled = isPaidEnrollment(enrollment, course);
-  const hasPendingPayment = isPendingEnrollment(enrollment, course);
+
+  const hasPendingPayment =
+    !isEnrolled &&
+    (isPendingEnrollment(enrollment, course) ||
+      pendingPayment?.status === "pending");
+
+  const priceChanged =
+    hasPendingPayment && hasDifferentPrice(originalCoursePrice, effectivePrice);
 
   const installmentEnabled = Boolean(
     course?.installments?.enabled && Number(course.installments.count) >= 2,
@@ -569,7 +791,7 @@ export default function CourseDetail() {
   const totalInstallments = Number(course?.installments?.count || 0);
 
   const lockedMode = hasPendingPayment
-    ? enrollment?.paymentMode || "full"
+    ? getPaymentMode(pendingPayment, enrollment)
     : null;
 
   const selectedMode = lockedMode || paymentMode;
@@ -579,11 +801,9 @@ export default function CourseDetail() {
       ? Math.round((effectivePrice / totalInstallments) * 100) / 100
       : effectivePrice;
 
+  // A pending payment must use the saved transaction amount.
   const dueNow = hasPendingPayment
-    ? selectedMode === "installments"
-      ? getNextInstallment(enrollment)?.amount ||
-        getRemainingAmount(enrollment, perInstallment)
-      : getRemainingAmount(enrollment, effectivePrice)
+    ? pendingAmount
     : selectedMode === "full"
       ? effectivePrice
       : perInstallment;
@@ -599,9 +819,7 @@ export default function CourseDetail() {
 
     try {
       await enrollCourse(id);
-
       toast.success("You're enrolled!");
-
       await fetchCourse();
     } catch (error) {
       toast.error(error.response?.data?.message || "Free enrollment failed.");
@@ -613,12 +831,18 @@ export default function CourseDetail() {
   const handlePayment = async () => {
     if (paying || isFree || enrollment?.courseAccess?.accessRevoked) return;
 
-    const mode =
-      isEnrolled || hasPendingPayment
+    const mode = hasPendingPayment
+      ? lockedMode || "full"
+      : isEnrolled
         ? enrollment?.paymentMode || "full"
         : paymentMode;
 
-    if (mode === "installments" && !installmentEnabled && !enrollment) {
+    if (
+      mode === "installments" &&
+      !installmentEnabled &&
+      !enrollment &&
+      !hasPendingPayment
+    ) {
       toast.error("Installment payment is unavailable.");
       return;
     }
@@ -628,7 +852,7 @@ export default function CourseDetail() {
     try {
       const payload = { paymentMode: mode };
 
-      if (!enrollment && couponCode.trim()) {
+      if (!enrollment && !hasPendingPayment && couponCode.trim()) {
         payload.couponCode = couponCode.trim().toUpperCase();
       }
 
@@ -639,7 +863,11 @@ export default function CourseDetail() {
         throw new Error("Payment authorization URL was not returned.");
       }
 
-      toast.success("Redirecting to secure payment...");
+      toast.success(
+        hasPendingPayment
+          ? "Opening your existing checkout..."
+          : "Redirecting to secure payment...",
+      );
 
       window.location.assign(payment.authorizationUrl);
     } catch (error) {
@@ -660,7 +888,6 @@ export default function CourseDetail() {
 
     try {
       await addToWishlist(id);
-
       toast.success("Added to your wishlist.");
     } catch (error) {
       toast.error(
@@ -729,8 +956,6 @@ export default function CourseDetail() {
         ← Back to courses
       </button>
 
-      {/* PAYMENT CONFIRMATION BANNERS */}
-
       {verifying && (
         <div className="rounded-2xl border border-accent/30 bg-accent/5 p-4 flex items-center gap-3">
           <span className="w-4 h-4 rounded-full border-2 border-accent border-t-transparent animate-spin shrink-0" />
@@ -741,7 +966,8 @@ export default function CourseDetail() {
             </p>
 
             <p className="text-xs text-muted mt-0.5">
-              Please keep this page open. You'll be enrolled automatically.
+              Please keep this page open. Your enrollment will appear after
+              payment confirmation.
             </p>
           </div>
         </div>
@@ -750,12 +976,12 @@ export default function CourseDetail() {
       {verifyFailed && !isEnrolled && (
         <div className="rounded-2xl border border-yellow-500/30 bg-yellow-500/5 p-4">
           <p className="text-sm font-semibold text-text">
-            We couldn't confirm your payment yet.
+            Your payment has not been confirmed yet.
           </p>
 
           <p className="text-xs text-muted mt-1">
-            If you were charged, it can take a few minutes. Check again, and
-            contact support if it still doesn't update.
+            If you completed payment, you can check again. If the issue
+            continues, contact academy support with your payment reference.
           </p>
 
           <button
@@ -802,6 +1028,10 @@ export default function CourseDetail() {
               )}
 
               {isEnrolled && <Badge variant="green">Enrolled</Badge>}
+
+              {hasPendingPayment && (
+                <Badge variant="warning">Payment pending</Badge>
+              )}
             </div>
 
             <h1 className="dsp text-xl sm:text-2xl font-bold text-text mb-2">
@@ -812,9 +1042,7 @@ export default function CourseDetail() {
 
             <div className="flex flex-wrap gap-4 mt-4 text-xs text-muted">
               <span>👥 {course.totalStudents || 0} students</span>
-
               <span>★ {course.averageRating || "New"}</span>
-
               {course.duration && <span>◷ {course.duration}</span>}
             </div>
 
@@ -826,6 +1054,10 @@ export default function CourseDetail() {
                   <>
                     <p className="text-xl font-bold text-text">
                       {formatNaira(effectivePrice)}
+                    </p>
+
+                    <p className="text-[11px] text-muted mt-1">
+                      Current advertised course price
                     </p>
 
                     {isDiscountActive(course) && (
@@ -847,6 +1079,37 @@ export default function CourseDetail() {
                 </button>
               )}
             </div>
+
+            {hasPendingPayment && priceChanged && (
+              <div className="mt-4 rounded-xl border border-yellow-500/30 bg-yellow-500/5 p-3">
+                <p className="text-xs font-semibold text-text">
+                  This course's advertised price has changed.
+                </p>
+
+                <div className="mt-2 space-y-2">
+                  <div className="flex items-center justify-between gap-3 text-xs">
+                    <span className="text-muted">
+                      Price when you started checkout
+                    </span>
+                    <span className="font-semibold text-text">
+                      {formatNaira(originalCoursePrice)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 text-xs">
+                    <span className="text-muted">Current advertised price</span>
+                    <span className="font-semibold text-text">
+                      {formatNaira(effectivePrice)}
+                    </span>
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-muted mt-2">
+                  Your existing pending payment is shown separately. The current
+                  advertised price is the price for new checkouts.
+                </p>
+              </div>
+            )}
           </div>
         </section>
 
@@ -868,6 +1131,10 @@ export default function CourseDetail() {
               isFree={isFree}
               locked={hasPendingPayment}
               lockedMode={lockedMode}
+              pendingAmount={pendingAmount}
+              originalCoursePrice={originalCoursePrice}
+              currentCoursePrice={effectivePrice}
+              priceChanged={priceChanged}
               paymentMode={paymentMode}
               setPaymentMode={setPaymentMode}
               installmentEnabled={installmentEnabled}
