@@ -17,7 +17,7 @@ import passwordRoutes from "./routes/auth/passwordRoutes.js";
 // Public routes
 import publicCourseRoutes from "./routes/public/courseRoute.js";
 import liveKitWebhookRoutes from "./routes/webhooks/liveKitWebhookRoutes.js";
-import paystackWebhookRoutes from "./routes/payment/webhookRoutes.js";
+import paystackWebhookRoutes from "./routes/webhooks/paystackWebhookRoutes.js";
 
 // Super Admin routes
 import dashboardRoutes from "./routes/superadmin/dashboardRoutes.js";
