@@ -31,16 +31,20 @@ const resourceReadingSchema = new mongoose.Schema(
       min: 0,
     },
 
-highestPage: {
-  type: Number,
-  default: 0,
-  min: 0,
-},
-
-visitedPages: {
-  type: [Number],
-  default: [],
-},
+    // Stores the distinct PDF pages visited by the student.
+    visitedPages: {
+      type: [Number],
+      default: [],
+      validate: {
+        validator: (pages) =>
+          pages.every(
+            (page) =>
+              Number.isInteger(page) && page >= 1
+          ),
+        message:
+          "Visited pages must contain valid positive page numbers.",
+      },
+    },
 
     readingPercentage: {
       type: Number,
@@ -248,6 +252,10 @@ progressSchema.index({
 progressSchema.index({
   enrollment: 1,
 });
+
+// ============================================================
+// MODEL
+// ============================================================
 
 const Progress = mongoose.model(
   "Progress",
