@@ -10,7 +10,7 @@ import {
 
 import {
   getLessonVideo,
-  downloadResource,
+  viewResource,
 } from "../../controllers/student/mediaController.js";
 
 import authenticate from "../../middlewares/auth/authenticate.js";
@@ -36,8 +36,8 @@ router.get("/:courseId/curriculum", getCurriculum);
 // PROTECTED MEDIA
 // ============================================================
 
-// GET /api/student/lessons/resources/:id/download
-router.get("/resources/:id/download", downloadResource);
+// GET /api/student/lessons/resources/:id/view
+router.get("/resources/:id/view", viewResource);
 
 // GET /api/student/lessons/:id/video
 router.get("/:id/video", getLessonVideo);

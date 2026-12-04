@@ -15,10 +15,9 @@ import asyncHandler from "../../middlewares/error/asyncHandler.js";
 // CONFIGURATION
 // ============================================================
 
-// Resource download URLs expire after five minutes.
+// Signed resource viewing URLs expire after five minutes.
 const MEDIA_URL_TTL_SECONDS = 5 * 60;
 
-// Formats accepted by our upload configuration.
 const ALLOWED_VIDEO_FORMATS = [
   "mp4",
   "mov",
@@ -73,23 +72,30 @@ const getFormatFromUrl = (url) => {
 };
 
 // ============================================================
-// VERIFY CLOUDINARY AUTHENTICATED DELIVERY URL
+// RESOURCE MIME TYPES
 // ============================================================
 
-// Do not trust database metadata alone.
-//
-// The stored URL must also have the expected Cloudinary
-// authenticated delivery structure.
-//
-// Expected video path:
-// /<cloud_name>/video/authenticated/upload/...
-//
-// Expected document path:
-// /<cloud_name>/raw/authenticated/upload/...
-//
-// This validates the stored URL structure. It does not
-// independently query Cloudinary to prove the asset exists.
+const getResourceMimeType = (format) => {
+  const mimeTypes = {
+    pdf: "application/pdf",
 
+    doc: "application/msword",
+
+    docx:
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+
+    ppt: "application/vnd.ms-powerpoint",
+
+    pptx:
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  };
+
+  return mimeTypes[format] || "application/octet-stream";
+};
+
+// ============================================================
+// VERIFY CLOUDINARY AUTHENTICATED DELIVERY URL
+// ============================================================
 
 const isAuthenticatedCloudinaryAsset = (
   storedUrl,
@@ -123,12 +129,10 @@ const isAuthenticatedCloudinaryAsset = (
       .split("/")
       .filter(Boolean);
 
-    // Verify Cloudinary cloud name.
     if (segments[0] !== cloudName) {
       return false;
     }
 
-    // Locate the expected resource type.
     const resourceIndex = segments.indexOf(
       expectedResourceType
     );
@@ -137,15 +141,12 @@ const isAuthenticatedCloudinaryAsset = (
       return false;
     }
 
-    // Verify authenticated delivery.
     if (
       segments[resourceIndex + 1] !== "authenticated"
     ) {
       return false;
     }
 
-    // A signed Cloudinary delivery URL has its
-    // signature immediately after "authenticated".
     const signature =
       segments[resourceIndex + 2];
 
@@ -248,7 +249,7 @@ export const getLessonVideo = asyncHandler(
     }
 
     // --------------------------------------------------------
-    // Verify actual Cloudinary URL structure
+    // Verify Cloudinary URL structure
     // --------------------------------------------------------
 
     const validCloudinaryAsset =
@@ -300,20 +301,8 @@ export const getLessonVideo = asyncHandler(
     }
 
     // --------------------------------------------------------
-    // Generate signed authenticated delivery URL
+    // Generate authenticated delivery URL
     // --------------------------------------------------------
-
-    // Authenticated video assets require a signed delivery URL.
-    //
-    // Unlike private_download_url(), cloudinary.url() generates
-    // a normal delivery URL suitable for browser video playback.
-    //
-    // IMPORTANT:
-    // sign_url:true does not provide a five-minute expiry.
-    // It signs the delivery URL but does not make it expire.
-    //
-    // Do not append transformations or modify the generated
-    // URL after signing it.
 
     const videoUrl = cloudinary.url(
       video.public_id,
@@ -366,10 +355,16 @@ export const getLessonVideo = asyncHandler(
 );
 
 // ============================================================
-// GET AUTHORIZED RESOURCE DOWNLOAD URL
+// VIEW AUTHORIZED RESOURCE INSIDE THE LMS
 // ============================================================
 
-export const downloadResource = asyncHandler(
+// Keep the export name downloadResource for compatibility
+// with the existing route registration.
+//
+// This handler no longer generates an attachment download.
+// It generates a temporary inline viewing URL.
+
+export const viewResource = asyncHandler(
   async (req, res) => {
     const { id } = req.params;
 
@@ -399,7 +394,7 @@ export const downloadResource = asyncHandler(
         res,
         access.statusCode || 403,
         access.message ||
-          "You do not have permission to download this resource"
+          "You do not have permission to view this resource"
       );
     }
 
@@ -414,7 +409,7 @@ export const downloadResource = asyncHandler(
       return sendResponse(
         res,
         403,
-        "Enroll in this course before downloading resources"
+        "Enroll in this course before viewing this resource"
       );
     }
 
@@ -453,7 +448,7 @@ export const downloadResource = asyncHandler(
     }
 
     // --------------------------------------------------------
-    // Verify actual Cloudinary URL structure
+    // Verify Cloudinary URL structure
     // --------------------------------------------------------
 
     const validCloudinaryAsset =
@@ -503,14 +498,18 @@ export const downloadResource = asyncHandler(
     }
 
     // --------------------------------------------------------
-    // Generate temporary download URL
+    // Generate temporary inline viewing URL
     // --------------------------------------------------------
 
     const expiresAt = getExpiryTimestamp();
 
-    // private_download_url() generates a time-limited signed
-    // download URL for authenticated raw assets.
-    const downloadUrl =
+    // attachment:false allows Cloudinary to deliver the
+    // authenticated resource for inline display rather than
+    // forcing the browser to download it.
+    //
+    // The URL remains signed and time-limited.
+
+    const viewUrl =
       cloudinary.utils.private_download_url(
         file.public_id,
         format,
@@ -518,18 +517,18 @@ export const downloadResource = asyncHandler(
           resource_type: "raw",
           type: "authenticated",
           expires_at: expiresAt,
-          attachment: true,
+          attachment: false,
         }
       );
 
     if (
-      !downloadUrl ||
-      typeof downloadUrl !== "string"
+      !viewUrl ||
+      typeof viewUrl !== "string"
     ) {
       return sendResponse(
         res,
         500,
-        "Unable to generate the resource download URL"
+        "Unable to generate the resource viewing URL"
       );
     }
 
@@ -542,7 +541,7 @@ export const downloadResource = asyncHandler(
     return sendResponse(
       res,
       200,
-      "Authorized resource download URL generated",
+      "Authorized resource viewing URL generated",
       {
         resource: {
           id: resource._id,
@@ -551,10 +550,12 @@ export const downloadResource = asyncHandler(
           type: resource.type,
           size: file.size,
           format,
+          mimeType: getResourceMimeType(format),
         },
 
-        download: {
-          url: downloadUrl,
+        view: {
+          url: viewUrl,
+          method: "inline",
           expiresAt: new Date(
             expiresAt * 1000
           ).toISOString(),

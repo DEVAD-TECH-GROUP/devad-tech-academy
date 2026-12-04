@@ -33,18 +33,36 @@ const normalizeLessonType = (type) =>
     .trim()
     .toLowerCase();
 
+// The backend sanitizes video data and exposes isAvailable.
+// Do not rely only on public_id, because it is removed.
 const hasUploadedVideo = (video = {}) =>
+  video.isAvailable === true ||
   Boolean(video.public_id || video.format || video.resourceType === "video");
 
 const isDocumentVisible = () =>
   typeof document !== "undefined" && document.visibilityState === "visible";
 
-const notifyCompletionIfReady = (response, callback, notifiedRef) => {
+// Only notify the parent when backend requirements are met.
+// Retry on failure or when the callback does not confirm success.
+const notifyCompletionIfReady = async (response, callback, notifiedRef) => {
   const requirements = getResponseData(response)?.completionRequirements;
 
-  if (requirements?.canComplete && !notifiedRef.current) {
-    notifiedRef.current = true;
-    callback?.(requirements);
+  if (!requirements?.canComplete || notifiedRef.current) {
+    return;
+  }
+
+  // Prevent duplicate completion requests while one is processing.
+  notifiedRef.current = true;
+
+  try {
+    const completed = await callback?.(requirements);
+
+    // The parent must return true only after successful completion.
+    if (completed !== true) {
+      notifiedRef.current = false;
+    }
+  } catch {
+    notifiedRef.current = false;
   }
 };
 
@@ -140,7 +158,7 @@ function VideoPlayer({
         isVisible,
       });
 
-      notifyCompletionIfReady(response, callbackRef.current, notifiedRef);
+      await notifyCompletionIfReady(response, callbackRef.current, notifiedRef);
     } catch (error) {
       // Heartbeat failures should not interrupt video playback.
     } finally {
@@ -344,7 +362,7 @@ function ReadingTracker({ lessonId, completed, onCompletionReady, children }) {
         isVisible,
       });
 
-      notifyCompletionIfReady(response, callbackRef.current, notifiedRef);
+      await notifyCompletionIfReady(response, callbackRef.current, notifiedRef);
     } catch (error) {
       // Heartbeat failures should not interrupt reading.
     } finally {

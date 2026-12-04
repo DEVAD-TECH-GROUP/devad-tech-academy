@@ -207,8 +207,7 @@ export default function LessonPlayer() {
 
   const [completing, setCompleting] = useState(false);
 
-  // Prevent duplicate completion requests, even if multiple
-  // heartbeat responses arrive before React updates state.
+  // Prevent duplicate completion requests.
   const completionInFlightRef = useRef(false);
   const completedLessonIdsRef = useRef(new Set());
 
@@ -227,6 +226,10 @@ export default function LessonPlayer() {
       setCurriculum(null);
       setLessonData(null);
       setLessonError("");
+
+      // Reset course-specific completion tracking.
+      completionInFlightRef.current = false;
+      completedLessonIdsRef.current = new Set();
 
       try {
         if (!courseId) {
@@ -334,11 +337,22 @@ export default function LessonPlayer() {
   }, [isStart, curriculum, startLessonId, courseId, navigate]);
 
   // ----------------------------------------------------------
+  // INDIVIDUAL LESSON IDENTIFIERS
+  // ----------------------------------------------------------
+
+  const hasCurriculum = Boolean(curriculum);
+  const activeLessonId = activeLesson?._id || null;
+
+  const activeLessonIsLocked = Boolean(
+    activeLesson?.locked || activeLesson?.moduleLocked,
+  );
+
+  // ----------------------------------------------------------
   // LOAD INDIVIDUAL LESSON
   // ----------------------------------------------------------
 
   useEffect(() => {
-    if (isStart || !curriculum || !lessonId) {
+    if (isStart || !hasCurriculum || !lessonId) {
       return undefined;
     }
 
@@ -347,7 +361,7 @@ export default function LessonPlayer() {
     setLessonData(null);
     setLessonError("");
 
-    if (!activeLesson) {
+    if (!activeLessonId) {
       setLoadingLesson(false);
       setLessonError("This lesson is not available in this course.");
 
@@ -355,7 +369,7 @@ export default function LessonPlayer() {
     }
 
     // Never request locked lessons.
-    if (activeLesson.locked || activeLesson.moduleLocked) {
+    if (activeLessonIsLocked) {
       setLoadingLesson(false);
       return undefined;
     }
@@ -376,7 +390,6 @@ export default function LessonPlayer() {
 
         const isCompleted = Boolean(
           result.progress?.isCompleted ||
-          activeLesson.completed ||
           completedLessonIdsRef.current.has(lessonId),
         );
 
@@ -405,7 +418,7 @@ export default function LessonPlayer() {
     return () => {
       mounted = false;
     };
-  }, [lessonId, isStart, curriculum, activeLesson]);
+  }, [lessonId, isStart, hasCurriculum, activeLessonId, activeLessonIsLocked]);
 
   // ----------------------------------------------------------
   // NAVIGATE TO LESSON
@@ -464,8 +477,7 @@ export default function LessonPlayer() {
       const response = await completeLesson(currentId);
       const result = getResponseData(response);
 
-      // Mark this lesson as completed immediately to prevent
-      // additional completion attempts.
+      // Record completion immediately.
       completedLessonIdsRef.current.add(currentId);
 
       // Update active lesson.
