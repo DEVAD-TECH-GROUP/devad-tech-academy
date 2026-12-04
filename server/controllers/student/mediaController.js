@@ -90,6 +90,7 @@ const getFormatFromUrl = (url) => {
 // This validates the stored URL structure. It does not
 // independently query Cloudinary to prove the asset exists.
 
+
 const isAuthenticatedCloudinaryAsset = (
   storedUrl,
   expectedResourceType
@@ -122,10 +123,12 @@ const isAuthenticatedCloudinaryAsset = (
       .split("/")
       .filter(Boolean);
 
+    // Verify Cloudinary cloud name.
     if (segments[0] !== cloudName) {
       return false;
     }
 
+    // Locate the expected resource type.
     const resourceIndex = segments.indexOf(
       expectedResourceType
     );
@@ -134,10 +137,26 @@ const isAuthenticatedCloudinaryAsset = (
       return false;
     }
 
-    return (
-      segments[resourceIndex + 1] === "authenticated" &&
-      segments[resourceIndex + 2] === "upload"
-    );
+    // Verify authenticated delivery.
+    if (
+      segments[resourceIndex + 1] !== "authenticated"
+    ) {
+      return false;
+    }
+
+    // A signed Cloudinary delivery URL has its
+    // signature immediately after "authenticated".
+    const signature =
+      segments[resourceIndex + 2];
+
+    if (
+      !signature ||
+      !/^s--[a-zA-Z0-9_-]+--$/.test(signature)
+    ) {
+      return false;
+    }
+
+    return true;
   } catch {
     return false;
   }
