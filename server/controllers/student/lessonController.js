@@ -472,22 +472,18 @@ const getLessonCompletionType = (lesson) => {
     return "unavailable";
   }
 
-  const hasRecording = Boolean(
-    lesson.video?.public_id &&
-    lesson.video?.url &&
-    Number(lesson.video?.duration) > 0
-  );
+  const video = lesson.video || {};
+
+  const hasRecording =
+    Boolean(video.public_id || video.url) &&
+    Number(video.duration) > 0;
 
   switch (lesson.type) {
     case LESSON_TYPES.VIDEO:
-      return hasRecording
-        ? "video"
-        : "unavailable";
+      return hasRecording ? "video" : "unavailable";
 
     case LESSON_TYPES.LIVE:
-      return hasRecording
-        ? "video"
-        : "live_attendance";
+      return hasRecording ? "video" : "live_attendance";
 
     case LESSON_TYPES.TEXT:
     case LESSON_TYPES.QUIZ:
@@ -498,7 +494,6 @@ const getLessonCompletionType = (lesson) => {
       return "unavailable";
   }
 };
-
 // ============================================================
 // BASE COMPLETION REQUIREMENTS
 // ============================================================

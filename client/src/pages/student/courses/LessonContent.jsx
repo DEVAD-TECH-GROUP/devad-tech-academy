@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-
 import { toast } from "react-hot-toast";
 
 import { Document, Page, pdfjs } from "react-pdf";
@@ -29,11 +28,8 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
 // ============================================================
 
 const SAVE_INTERVAL_MS = 15000;
-
 const READING_ACTIVITY_WINDOW_MS = 45000;
-
 const RESOURCE_URL_REFRESH_MS = 4 * 60 * 1000;
-
 const RESOURCE_HEARTBEAT_INTERVAL_MS = 15000;
 
 // ============================================================
@@ -72,16 +68,31 @@ const hasUploadedVideo = (video = {}) =>
 const isDocumentVisible = () =>
   typeof document !== "undefined" && document.visibilityState === "visible";
 
+const getResourceId = (item) => {
+  const id = item?.resource?._id || item?.resource;
+
+  return id?.toString?.() || "";
+};
+
 const getResourceProgress = (progress, resourceId) => {
   const readings = progress?.resourceReadings || [];
 
   return (
-    readings.find((item) => {
-      const id = item.resource?._id || item.resource;
-
-      return id?.toString() === resourceId?.toString();
-    }) || null
+    readings.find((item) => getResourceId(item) === resourceId?.toString()) ||
+    null
   );
+};
+
+const getVisitedPages = (progress) => {
+  const pages = Array.isArray(progress?.visitedPages)
+    ? progress.visitedPages
+    : [];
+
+  return [
+    ...new Set(
+      pages.map(Number).filter((page) => Number.isInteger(page) && page >= 1),
+    ),
+  ];
 };
 
 const getCompletionRequirements = (response) =>
@@ -128,7 +139,6 @@ function VideoPlayer({
 
   const completedRef = useRef(completed);
   const callbackRef = useRef(onCompletionReady);
-
   const notifiedRef = useRef(false);
 
   const [videoUrl, setVideoUrl] = useState("");
@@ -208,7 +218,7 @@ function VideoPlayer({
 
       await notifyCompletionIfReady(response, callbackRef.current, notifiedRef);
     } catch {
-      // Progress errors must not interrupt playback.
+      // Progress failures must not interrupt video playback.
     } finally {
       inFlightRef.current = false;
     }
@@ -219,10 +229,12 @@ function VideoPlayer({
   // ----------------------------------------------------------
 
   useEffect(() => {
+    if (!videoUrl) return undefined;
+
     const timer = setInterval(sendHeartbeat, SAVE_INTERVAL_MS);
 
     return () => clearInterval(timer);
-  }, [sendHeartbeat]);
+  }, [sendHeartbeat, videoUrl]);
 
   // ----------------------------------------------------------
   // VIDEO VISIBILITY
@@ -343,7 +355,6 @@ function ReadingTracker({ lessonId, completed, onCompletionReady, children }) {
 
   const completedRef = useRef(completed);
   const callbackRef = useRef(onCompletionReady);
-
   const notifiedRef = useRef(false);
 
   completedRef.current = completed;
@@ -407,7 +418,7 @@ function ReadingTracker({ lessonId, completed, onCompletionReady, children }) {
 
       await notifyCompletionIfReady(response, callbackRef.current, notifiedRef);
     } catch {
-      // Reading progress failures should not interrupt reading.
+      // Reading progress failures must not interrupt reading.
     } finally {
       inFlightRef.current = false;
     }
@@ -513,15 +524,20 @@ function ResourceReader({
 
   const lastInteractionRef = useRef(0);
 
-  const highestPageRef = useRef(Number(initialProgress?.highestPage || 0));
+  // Pages already returned by the backend.
+  const visitedPagesRef = useRef(new Set(getVisitedPages(initialProgress)));
+
+  // Newly visited pages waiting to be sent to the backend.
+  const pendingPagesRef = useRef([]);
+
+  // The most recently visible page.
+  const currentPageRef = useRef(0);
 
   const completedRef = useRef(completed);
   const callbackRef = useRef(onCompletionReady);
-
   const notifiedRef = useRef(false);
 
   const [url, setUrl] = useState("");
-
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -529,30 +545,28 @@ function ResourceReader({
     Number(initialProgress?.totalPages || 0),
   );
 
-  const [highestPage, setHighestPage] = useState(
-    Number(initialProgress?.highestPage || 0),
+  const [visitedPages, setVisitedPages] = useState(
+    getVisitedPages(initialProgress),
+  );
+
+  const [readingProgress, setReadingProgress] = useState(
+    Number(initialProgress?.readingPercentage || 0),
+  );
+
+  const [activeSeconds, setActiveSeconds] = useState(
+    Number(initialProgress?.activeSeconds || 0),
+  );
+
+  const [requiredSeconds, setRequiredSeconds] = useState(
+    Number(initialProgress?.requiredSeconds || 0),
   );
 
   const [pageWidth, setPageWidth] = useState(700);
-
   const [refreshing, setRefreshing] = useState(false);
-
   const [saving, setSaving] = useState(false);
 
   const format = normalizeFormat(resource.file?.format);
-
   const isPdf = format === "pdf";
-
-  const activeSeconds = Number(initialProgress?.activeSeconds || 0);
-
-  const readingPercentage =
-    numPages > 0
-      ? Math.min(100, Math.round((highestPage / numPages) * 100))
-      : Number(initialProgress?.readingPercentage || 0);
-
-  const reachedEnd =
-    initialProgress?.reachedEnd === true ||
-    (numPages > 0 && highestPage >= numPages);
 
   completedRef.current = completed;
   callbackRef.current = onCompletionReady;
@@ -566,7 +580,7 @@ function ResourceReader({
   }, []);
 
   // ----------------------------------------------------------
-  // LOAD RESOURCE VIEW URL
+  // LOAD SECURE RESOURCE VIEW URL
   // ----------------------------------------------------------
 
   const loadResourceUrl = useCallback(
@@ -619,7 +633,7 @@ function ResourceReader({
   }, [loadResourceUrl]);
 
   // ----------------------------------------------------------
-  // REFRESH EXPIRING RESOURCE URL
+  // REFRESH EXPIRING SECURE URL
   // ----------------------------------------------------------
 
   useEffect(() => {
@@ -659,58 +673,90 @@ function ResourceReader({
   // ----------------------------------------------------------
 
   const handleDocumentLoad = ({ numPages: totalPages }) => {
+    // This count is used only to render the PDF in the browser.
+    // The backend independently verifies the real page count.
     setNumPages(totalPages);
-
-    // Page count is reported for progress display.
-    // The backend must independently verify the actual
-    // document page count before accepting completion.
   };
+
+  // ----------------------------------------------------------
+  // RECORD A DISTINCT PAGE VISIT
+  // ----------------------------------------------------------
+
+  const recordPageVisit = useCallback(
+    (pageNumber) => {
+      const page = Number(pageNumber);
+
+      if (!Number.isInteger(page) || page < 1) {
+        return;
+      }
+
+      currentPageRef.current = page;
+
+      // A page already saved by the backend does not need to
+      // be queued again.
+      if (visitedPagesRef.current.has(page)) {
+        return;
+      }
+
+      // Avoid queueing the same page multiple times.
+      if (pendingPagesRef.current.includes(page)) {
+        return;
+      }
+
+      pendingPagesRef.current.push(page);
+      recordInteraction();
+    },
+    [recordInteraction],
+  );
 
   // ----------------------------------------------------------
   // PAGE VISIBILITY OBSERVER
   // ----------------------------------------------------------
 
-  const observePage = useCallback((pageNumber, element) => {
-    if (!element) {
-      const previous = pageElementsRef.current.get(pageNumber);
+  const observePage = useCallback(
+    (pageNumber, element) => {
+      if (!element) {
+        const previous = pageElementsRef.current.get(pageNumber);
 
-      if (previous && pageObserverRef.current) {
-        pageObserverRef.current.unobserve(previous);
+        if (previous && pageObserverRef.current) {
+          pageObserverRef.current.unobserve(previous);
+        }
+
+        pageElementsRef.current.delete(pageNumber);
+
+        return;
       }
 
-      pageElementsRef.current.delete(pageNumber);
+      pageElementsRef.current.set(pageNumber, element);
 
-      return;
-    }
+      if (!pageObserverRef.current) {
+        pageObserverRef.current = new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              if (!entry.isIntersecting || entry.intersectionRatio < 0.35) {
+                continue;
+              }
 
-    pageElementsRef.current.set(pageNumber, element);
+              const page = Number(entry.target.dataset.page);
 
-    if (!pageObserverRef.current) {
-      pageObserverRef.current = new IntersectionObserver(
-        (entries) => {
-          for (const entry of entries) {
-            if (!entry.isIntersecting) continue;
+              if (!Number.isInteger(page) || page < 1) {
+                continue;
+              }
 
-            const page = Number(entry.target.dataset.page);
-
-            if (!Number.isInteger(page) || page < 1) {
-              continue;
+              recordPageVisit(page);
             }
+          },
+          {
+            root: containerRef.current,
+            threshold: [0.35, 0.5, 0.75],
+          },
+        );
+      }
 
-            highestPageRef.current = Math.max(highestPageRef.current, page);
-
-            setHighestPage(highestPageRef.current);
-          }
-        },
-        {
-          root: containerRef.current,
-          threshold: 0.35,
-        },
-      );
-    }
-
-    pageObserverRef.current.observe(element);
-  }, []);
+      pageObserverRef.current.observe(element);
+    },
+    [recordPageVisit],
+  );
 
   // ----------------------------------------------------------
   // RESOURCE HEARTBEAT
@@ -726,7 +772,16 @@ function ResourceReader({
 
     const isVisible = visibleRef.current && isDocumentVisible();
 
-    const currentPage = Math.max(0, highestPageRef.current);
+    // Send one distinct page per heartbeat.
+    // If there are no pending pages, continue sending the
+    // current visible page so the backend can record active time.
+    const pendingPage = pendingPagesRef.current[0];
+
+    const currentPage = pendingPage || currentPageRef.current;
+
+    if (!Number.isInteger(currentPage) || currentPage < 1) {
+      return;
+    }
 
     inFlightRef.current = true;
     setSaving(true);
@@ -736,34 +791,51 @@ function ResourceReader({
         activityType: "resource",
         resourceId: resource._id,
         currentPage,
-        totalPages: numPages,
         isActive,
         isVisible,
       });
 
       const data = getResponseData(response);
 
-      const updatedProgress = data?.progress?.resourceReadings?.find((item) => {
-        const id = item.resource?._id || item.resource;
-
-        return id?.toString() === resource._id.toString();
-      });
+      const updatedProgress = data?.progress?.resourceReadings?.find(
+        (item) => getResourceId(item) === resource._id.toString(),
+      );
 
       if (updatedProgress) {
-        highestPageRef.current = Math.max(
-          highestPageRef.current,
-          Number(updatedProgress.highestPage || 0),
+        const backendVisitedPages = getVisitedPages(updatedProgress);
+
+        // Update our local set from the backend response.
+        for (const page of backendVisitedPages) {
+          visitedPagesRef.current.add(page);
+        }
+
+        // Remove the submitted page from the queue only
+        // after the backend has confirmed it was saved.
+        if (pendingPage && visitedPagesRef.current.has(pendingPage)) {
+          pendingPagesRef.current = pendingPagesRef.current.filter(
+            (page) => page !== pendingPage,
+          );
+        }
+
+        const updatedVisitedPages = [...visitedPagesRef.current].sort(
+          (a, b) => a - b,
         );
 
-        setHighestPage(highestPageRef.current);
+        setVisitedPages(updatedVisitedPages);
+
+        setReadingProgress(Number(updatedProgress.readingPercentage || 0));
+
+        setActiveSeconds(Number(updatedProgress.activeSeconds || 0));
+
+        setRequiredSeconds(Number(updatedProgress.requiredSeconds || 0));
 
         onProgressChange?.(resource._id, updatedProgress);
       }
 
       await notifyCompletionIfReady(response, callbackRef.current, notifiedRef);
     } catch {
-      // The resource heartbeat endpoint must support
-      // activityType: "resource" on the backend.
+      // Keep the pending page queued.
+      // The next heartbeat will retry it.
     } finally {
       inFlightRef.current = false;
       setSaving(false);
@@ -786,7 +858,7 @@ function ResourceReader({
   }, [url, numPages, sendResourceHeartbeat]);
 
   // ----------------------------------------------------------
-  // RESOURCE VISIBILITY
+  // RESOURCE VISIBILITY AND INTERACTION
   // ----------------------------------------------------------
 
   useEffect(() => {
@@ -802,7 +874,7 @@ function ResourceReader({
           Boolean(entry?.isIntersecting) && entry.intersectionRatio > 0;
       },
       {
-        threshold: [0, 0.1, 0.5],
+        threshold: [0, 0.01, 0.1],
       },
     );
 
@@ -848,6 +920,20 @@ function ResourceReader({
   }, [sendResourceHeartbeat, recordInteraction]);
 
   // ----------------------------------------------------------
+  // RESOURCE COMPLETION DISPLAY
+  // ----------------------------------------------------------
+
+  const resourceTimeRequirementMet =
+    requiredSeconds > 0 && activeSeconds >= requiredSeconds;
+
+  const resourcePageRequirementMet = readingProgress >= 95;
+
+  const resourceRequirementsMet =
+    resourceTimeRequirementMet && resourcePageRequirementMet;
+
+  const visitedPageCount = visitedPages.length;
+
+  // ----------------------------------------------------------
   // RENDER
   // ----------------------------------------------------------
 
@@ -886,12 +972,12 @@ function ResourceReader({
       <div className="px-4 sm:px-5 py-3 border-b border-border bg-background">
         <div className="flex items-center justify-between gap-3 mb-2">
           <span className="text-xs font-semibold text-text">
-            Reading progress
+            Reading coverage
           </span>
 
           <span className="text-xs font-semibold text-accent tabular-nums">
             {numPages > 0
-              ? `${Math.min(highestPage, numPages)} / ${numPages} pages`
+              ? `${visitedPageCount} distinct pages visited`
               : "Preparing pages"}
           </span>
         </div>
@@ -900,14 +986,14 @@ function ResourceReader({
           <div
             className="h-full rounded-full bg-accent transition-all duration-300"
             style={{
-              width: `${readingPercentage}%`,
+              width: `${Math.min(100, readingProgress)}%`,
             }}
           />
         </div>
 
-        <div className="flex items-center justify-between gap-3 mt-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 mt-2">
           <span className="text-[10px] text-muted">
-            {readingPercentage}% reached
+            {Math.round(readingProgress)}% page coverage
           </span>
 
           <span className="text-[10px] text-muted">
@@ -918,6 +1004,17 @@ function ResourceReader({
                 : "Progress saves automatically"}
           </span>
         </div>
+
+        {requiredSeconds > 0 && (
+          <div className="mt-3 flex items-center justify-between gap-3">
+            <span className="text-[10px] text-muted">Active reading time</span>
+
+            <span className="text-[10px] font-semibold text-text tabular-nums">
+              {Math.floor(activeSeconds / 60)}m {activeSeconds % 60}s /{" "}
+              {Math.ceil(requiredSeconds / 60)}m required
+            </span>
+          </div>
+        )}
       </div>
 
       {/* READER BODY */}
@@ -1052,16 +1149,18 @@ function ResourceReader({
 
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3 border-t border-border">
         <p className="text-[10px] text-muted">
-          Read through the document to record your progress.
+          Your page visits and active reading time are saved automatically.
         </p>
 
-        {reachedEnd ? (
+        {resourceRequirementsMet ? (
           <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-green-600">
             <span>✓</span>
-            Last page reached
+            Resource requirements met
           </span>
         ) : (
-          <span className="text-[10px] text-muted">Keep reading</span>
+          <span className="text-[10px] text-muted">
+            Keep reading to meet the requirements
+          </span>
         )}
       </div>
     </section>
@@ -1082,10 +1181,36 @@ function ResourceList({
 }) {
   const [activeResource, setActiveResource] = useState(null);
 
+  // Keep resource progress updated locally so closing the reader
+  // does not make the resource list display stale progress.
+  const [progressOverrides, setProgressOverrides] = useState({});
+
+  const handleProgressChange = useCallback(
+    (resourceId, updatedProgress) => {
+      setProgressOverrides((previous) => ({
+        ...previous,
+        [resourceId.toString()]: updatedProgress,
+      }));
+
+      onProgressChange?.(resourceId, updatedProgress);
+    },
+    [onProgressChange],
+  );
+
+  const getCurrentResourceProgress = useCallback(
+    (resourceId) => {
+      return (
+        progressOverrides[resourceId.toString()] ||
+        getResourceProgress(progress, resourceId)
+      );
+    },
+    [progress, progressOverrides],
+  );
+
   if (!resources.length) return null;
 
   if (activeResource) {
-    const resourceProgress = getResourceProgress(progress, activeResource._id);
+    const resourceProgress = getCurrentResourceProgress(activeResource._id);
 
     return (
       <ResourceReader
@@ -1095,7 +1220,7 @@ function ResourceList({
         initialProgress={resourceProgress}
         completed={completed}
         onCompletionReady={onCompletionReady}
-        onProgressChange={onProgressChange}
+        onProgressChange={handleProgressChange}
         onClose={() => setActiveResource(null)}
       />
     );
@@ -1121,20 +1246,25 @@ function ResourceList({
         {resources.map((resource) => {
           const format = normalizeFormat(resource.file?.format);
 
-          const itemProgress = getResourceProgress(progress, resource._id);
+          const itemProgress = getCurrentResourceProgress(resource._id);
 
           const totalPages = Number(itemProgress?.totalPages || 0);
 
-          const highestPage = Number(itemProgress?.highestPage || 0);
+          const visited = getVisitedPages(itemProgress);
 
-          const percentage =
-            totalPages > 0
-              ? Math.min(100, Math.round((highestPage / totalPages) * 100))
-              : Number(itemProgress?.readingPercentage || 0);
+          const percentage = Math.min(
+            100,
+            Math.max(0, Number(itemProgress?.readingPercentage || 0)),
+          );
+
+          const requiredSeconds = Number(itemProgress?.requiredSeconds || 0);
+
+          const activeSeconds = Number(itemProgress?.activeSeconds || 0);
 
           const isFinished =
-            itemProgress?.reachedEnd === true ||
-            (totalPages > 0 && highestPage >= totalPages);
+            itemProgress?.reachedEnd === true &&
+            requiredSeconds > 0 &&
+            activeSeconds >= requiredSeconds;
 
           const meta = [
             format ? format.toUpperCase() : null,
@@ -1182,7 +1312,7 @@ function ResourceList({
 
                 <span className="block text-[10px] text-muted mt-1">
                   {totalPages > 0
-                    ? `${highestPage} of ${totalPages} pages reached`
+                    ? `${visited.length} distinct pages visited · ${Math.round(percentage)}% coverage`
                     : "Not started"}
                 </span>
               </span>
@@ -1302,21 +1432,14 @@ export default function LessonContent({
   const shouldTrackReading = ["text", "quiz", "assignment"].includes(type);
 
   const hasText = Boolean(lesson?.content?.trim());
-
   const hasNotes = Boolean(lesson?.notes?.trim());
-
   const hasDescription = Boolean(lesson?.description?.trim());
-
   const hasResources = Boolean(lesson?.resources?.length);
 
-  const handleResourceProgressChange = useCallback(
-    (resourceId, updatedProgress) => {
-      // Resource progress is returned by the backend.
-      // The parent lesson screen should refresh its progress
-      // state when it receives the completion callback.
-    },
-    [],
-  );
+  const handleResourceProgressChange = useCallback(() => {
+    // ResourceList maintains its own updated progress display.
+    // Completion is handled by the backend completion response.
+  }, []);
 
   return (
     <div className="space-y-4">
