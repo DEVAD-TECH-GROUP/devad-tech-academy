@@ -8,7 +8,7 @@ import Course from "../../models/course/Course.js";
 
 import Enrollment from "../../models/learning/Enrollment.js";
 import Progress from "../../models/learning/Progress.js";
-import LiveClass from "../../models/learning/LiveClass.js";
+import LiveClass from "../../models/live/LiveClass.js";
 
 import Student from "../../models/user/Student.js";
 import XP from "../../models/gamification/XP.js";
