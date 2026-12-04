@@ -1,3 +1,4 @@
+
 import express from "express";
 
 import {
@@ -29,16 +30,10 @@ router.use(authenticate, isInstructor);
 // ============================================================
 
 // GET /api/instructor/modules/:moduleId/lessons
-router.get(
-  "/:moduleId/lessons",
-  getLessons
-);
+router.get("/:moduleId/lessons", getLessons);
 
 // POST /api/instructor/modules/:moduleId/lessons
-router.post(
-  "/:moduleId/lessons",
-  createLesson
-);
+router.post("/:moduleId/lessons", createLesson);
 
 // ============================================================
 // LESSON FILES
@@ -63,21 +58,12 @@ router.post(
 // ============================================================
 
 // GET /api/instructor/modules/:moduleId/lessons/:id
-router.get(
-  "/:moduleId/lessons/:id",
-  getLesson
-);
+router.get("/:moduleId/lessons/:id", getLesson);
 
 // PUT /api/instructor/modules/:moduleId/lessons/:id
-router.put(
-  "/:moduleId/lessons/:id",
-  updateLesson
-);
+router.put("/:moduleId/lessons/:id", updateLesson);
 
 // DELETE /api/instructor/modules/:moduleId/lessons/:id
-router.delete(
-  "/:moduleId/lessons/:id",
-  deleteLesson
-);
+router.delete("/:moduleId/lessons/:id", deleteLesson);
 
 export default router;
