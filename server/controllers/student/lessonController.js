@@ -102,9 +102,6 @@ const getSnapshotModule = (enrollment, moduleId) => {
 // READING REQUIREMENTS
 // ============================================================
 
-// The backend calculates the word count from stored lesson
-// content. The browser cannot submit its own word count.
-
 const stripHtml = (value = "") =>
   String(value)
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
@@ -158,18 +155,18 @@ const getReadingRequirements = (lesson) => {
 };
 
 // ============================================================
-// VERIFIED PDF METADATA
+// RESOURCE ERRORS
 // ============================================================
-
-// The browser never supplies the authoritative page count.
-// The backend downloads the authenticated Cloudinary asset,
-// parses the actual PDF, and stores the verified result.
 
 const createResourceError = (message, statusCode = 400) => {
   const error = new Error(message);
   error.statusCode = statusCode;
   return error;
 };
+
+// ============================================================
+// VERIFIED PDF METADATA
+// ============================================================
 
 const getVerifiedPdfMetadata = async (resource) => {
   const file = resource?.file || {};
@@ -192,17 +189,17 @@ const getVerifiedPdfMetadata = async (resource) => {
     );
   }
 
-if (
-  file.deliveryType !== "authenticated" ||
-  file.resourceType !== "raw"
-) {
-  throw createResourceError(
-    "This resource is not stored as a protected authenticated document.",
-    403
-  );
-}
+  if (
+    file.deliveryType !== "authenticated" ||
+    file.resourceType !== "raw"
+  ) {
+    throw createResourceError(
+      "This resource is not stored as a protected authenticated document.",
+      403
+    );
+  }
 
-  // Reuse only metadata previously verified by this backend.
+  // Reuse only backend-verified metadata.
 
   if (
     Number.isInteger(file.pageCount) &&
@@ -246,9 +243,7 @@ if (
     response.headers.get("content-length") || 0
   );
 
-  if (
-    contentLength > MAX_PDF_SIZE_BYTES
-  ) {
+  if (contentLength > MAX_PDF_SIZE_BYTES) {
     throw createResourceError(
       "This PDF exceeds the supported reading size.",
       413
@@ -268,8 +263,6 @@ if (
   }
 
   const bytes = new Uint8Array(arrayBuffer);
-
-  // Basic file signature check before parsing.
 
   const signature = new TextDecoder().decode(
     bytes.slice(0, 5)
@@ -293,9 +286,7 @@ if (
 
     pdfDocument = await loadingTask.promise;
 
-    const totalPages = Number(
-      pdfDocument.numPages
-    );
+    const totalPages = Number(pdfDocument.numPages);
 
     if (
       !Number.isInteger(totalPages) ||
@@ -307,7 +298,6 @@ if (
       );
     }
 
-    // Server-side reading-time calculation.
     const requiredSeconds = Math.min(
       MAX_RESOURCE_READING_SECONDS,
       Math.max(
@@ -316,18 +306,20 @@ if (
       )
     );
 
-    // Save only metadata calculated by the backend.
+    const verifiedAt = new Date();
+
     const updateResult = await Resource.updateOne(
       {
         _id: resource._id,
         "file.public_id": file.public_id,
+        "file.deliveryType": "authenticated",
+        "file.resourceType": "raw",
       },
       {
         $set: {
           "file.pageCount": totalPages,
-          "file.readingRequiredSeconds":
-            requiredSeconds,
-          "file.pageCountVerifiedAt": new Date(),
+          "file.readingRequiredSeconds": requiredSeconds,
+          "file.pageCountVerifiedAt": verifiedAt,
         },
       }
     );
@@ -339,12 +331,10 @@ if (
       );
     }
 
-    // Keep the current document instance consistent.
     resource.file.pageCount = totalPages;
     resource.file.readingRequiredSeconds =
       requiredSeconds;
-    resource.file.pageCountVerifiedAt =
-      new Date();
+    resource.file.pageCountVerifiedAt = verifiedAt;
 
     return {
       totalPages,
@@ -387,9 +377,7 @@ const getResourceReadingRequirements = async ({
     let metadata;
 
     try {
-      metadata = await getVerifiedPdfMetadata(
-        resource
-      );
+      metadata = await getVerifiedPdfMetadata(resource);
     } catch (error) {
       items.push({
         resourceId: resource._id,
@@ -402,27 +390,44 @@ const getResourceReadingRequirements = async ({
       continue;
     }
 
-    const highestPage = Math.min(
-      metadata.totalPages,
-      Math.max(0, Number(reading?.highestPage || 0))
-    );
+    // Count distinct pages actually visited.
+    // Do not use highestPage as proof of page coverage.
+
+    const visitedPages = [
+      ...new Set(
+        (reading?.visitedPages || [])
+          .map(Number)
+          .filter(
+            (page) =>
+              Number.isInteger(page) &&
+              page >= 1 &&
+              page <= metadata.totalPages
+          )
+      ),
+    ];
+
+    const validVisitedPages = visitedPages.length;
 
     const readingPercentage =
       metadata.totalPages > 0
         ? Math.min(
             100,
-            (highestPage / metadata.totalPages) * 100
+            (validVisitedPages / metadata.totalPages) * 100
           )
         : 0;
+
+    const highestPage = Math.min(
+      metadata.totalPages,
+      Math.max(0, Number(reading?.highestPage || 0))
+    );
 
     const activeSeconds = Number(
       reading?.activeSeconds || 0
     );
 
     const reachedEnd =
-      reading?.reachedEnd === true ||
       readingPercentage >=
-        RESOURCE_READING_END_THRESHOLD;
+      RESOURCE_READING_END_THRESHOLD;
 
     const hasRequiredTime =
       activeSeconds >= metadata.requiredSeconds;
@@ -432,10 +437,9 @@ const getResourceReadingRequirements = async ({
       name: resource.name,
       supported: true,
       totalPages: metadata.totalPages,
+      visitedPages: validVisitedPages,
       highestPage,
-      readingPercentage: roundSeconds(
-        readingPercentage
-      ),
+      readingPercentage: roundSeconds(readingPercentage),
       activeSeconds,
       requiredSeconds: metadata.requiredSeconds,
       reachedEnd,
@@ -456,38 +460,6 @@ const getResourceReadingRequirements = async ({
     allCompleted:
       items.length === completedCount,
     items,
-  };
-};
-
-// ============================================================
-// COMBINED COMPLETION REQUIREMENTS
-// ============================================================
-
-const getFullCompletionRequirements = async ({
-  lesson,
-  progress,
-  resources,
-}) => {
-  const baseRequirements =
-    getCompletionRequirements(
-      lesson,
-      progress
-    );
-
-  const resourceRequirements =
-    await getResourceReadingRequirements({
-      resources,
-      progress,
-    });
-
-  return {
-    ...baseRequirements,
-
-    resources: resourceRequirements,
-
-    canComplete:
-      baseRequirements.canComplete &&
-      resourceRequirements.allCompleted,
   };
 };
 
@@ -528,7 +500,7 @@ const getLessonCompletionType = (lesson) => {
 };
 
 // ============================================================
-// COMPLETION REQUIREMENTS
+// BASE COMPLETION REQUIREMENTS
 // ============================================================
 
 const getCompletionRequirements = (
@@ -538,9 +510,6 @@ const getCompletionRequirements = (
   const completionType =
     getLessonCompletionType(lesson);
 
-  // An unavailable lesson cannot be completed through
-  // either video watching or reading.
-
   if (completionType === "unavailable") {
     return {
       type: "unavailable",
@@ -549,9 +518,6 @@ const getCompletionRequirements = (
         "This lesson has no playable recording or supported completion method.",
     };
   }
-
-  // An unrecorded live class requires a separate attendance
-  // verification workflow. Reading cannot complete it.
 
   if (completionType === "live_attendance") {
     return {
@@ -582,19 +548,14 @@ const getCompletionRequirements = (
       type: "video",
       totalDuration,
       watchedDuration,
-      watchedPercentage: roundSeconds(
-        watchedPercentage
-      ),
+      watchedPercentage: roundSeconds(watchedPercentage),
       requiredPercentage:
         VIDEO_COMPLETION_THRESHOLD,
       canComplete:
         totalDuration > 0 &&
-        watchedPercentage >=
-          VIDEO_COMPLETION_THRESHOLD,
+        watchedPercentage >= VIDEO_COMPLETION_THRESHOLD,
     };
   }
-
-  // Only text-based lesson types reach this branch.
 
   const reading = getReadingRequirements(lesson);
 
@@ -622,6 +583,33 @@ const getCompletionRequirements = (
     canComplete:
       activeSeconds >= reading.requiredSeconds &&
       reachedEnd,
+  };
+};
+
+// ============================================================
+// COMBINED COMPLETION REQUIREMENTS
+// ============================================================
+
+const getFullCompletionRequirements = async ({
+  lesson,
+  progress,
+  resources,
+}) => {
+  const baseRequirements =
+    getCompletionRequirements(lesson, progress);
+
+  const resourceRequirements =
+    await getResourceReadingRequirements({
+      resources,
+      progress,
+    });
+
+  return {
+    ...baseRequirements,
+    resources: resourceRequirements,
+    canComplete:
+      baseRequirements.canComplete &&
+      resourceRequirements.allCompleted,
   };
 };
 
@@ -844,9 +832,7 @@ const getModuleAccess = ({
   return {
     isUnlocked:
       requiredStage <= accessState.unlockedStages,
-
     accessStage: requiredStage,
-
     unlockedStages: accessState.unlockedStages,
   };
 };
@@ -863,9 +849,6 @@ const sanitizeLesson = (lesson) => {
   if (data.video) {
     data.video.isAvailable =
       Boolean(data.video.public_id);
-
-    // Protected media must only be delivered through
-    // the authenticated student media endpoint.
 
     delete data.video.url;
     delete data.video.public_id;
@@ -919,6 +902,7 @@ const getOrCreateProgress = async ({
       isCompleted: false,
       totalDuration:
         getVideoDurationInSeconds(lesson),
+      resourceReadings: [],
     });
 
     return progress;
@@ -944,11 +928,7 @@ export const getCurriculum = asyncHandler(
       req.params.courseId || req.params.id;
 
     if (!isValidObjectId(courseId)) {
-      return sendResponse(
-        res,
-        400,
-        "Invalid course ID"
-      );
+      return sendResponse(res, 400, "Invalid course ID");
     }
 
     const studentId = req.user._id;
@@ -989,9 +969,7 @@ export const getCurriculum = asyncHandler(
     const lessons = moduleIds.length
       ? await Lesson.find({
           course: course._id,
-          module: {
-            $in: moduleIds,
-          },
+          module: { $in: moduleIds },
           isPublished: true,
         }).sort({
           order: 1,
@@ -1008,9 +986,7 @@ export const getCurriculum = asyncHandler(
         ? await Progress.find({
             student: studentId,
             course: course._id,
-            lesson: {
-              $in: lessonIds,
-            },
+            lesson: { $in: lessonIds },
           })
         : [];
 
@@ -1088,10 +1064,6 @@ export const getCurriculum = asyncHandler(
             completedInModule += 1;
           }
 
-          // Return requirements even before the student
-          // starts the lesson. This allows the frontend
-          // to identify its completion method.
-
           const completionRequirements =
             getCompletionRequirements(
               lesson,
@@ -1117,31 +1089,22 @@ export const getCurriculum = asyncHandler(
               ? {
                   watchedDuration:
                     progress.watchedDuration || 0,
-
                   totalDuration:
                     progress.totalDuration || 0,
-
                   watchedPercentage:
                     progress.watchedPercentage || 0,
-
                   lastPosition:
                     progress.lastPosition || 0,
-
                   readingActiveSeconds:
                     progress.readingActiveSeconds || 0,
-
                   readingMaxScrollPercent:
                     progress.readingMaxScrollPercent || 0,
-
                   readingReachedEnd:
                     progress.readingReachedEnd === true,
-
                   isCompleted:
                     progress.isCompleted === true,
-
                   completedAt:
                     progress.completedAt || null,
-
                   completionRequirements,
                 }
               : {
@@ -1166,31 +1129,22 @@ export const getCurriculum = asyncHandler(
         title: module.title,
         description: module.description,
         order: module.order,
-
         accessStage:
           moduleAccess.accessStage,
-
         unlockedStages:
           moduleAccess.unlockedStages,
-
         isUnlocked:
           moduleAccess.isUnlocked,
-
         isLocked:
           !moduleAccess.isUnlocked,
-
         hasPreviewLessons:
           previewInModule > 0,
-
         totalLessons:
           moduleLessons.length,
-
         completedLessons:
           completedInModule,
-
         unlockedLessons:
           unlockedInModule,
-
         lessons: formattedLessons,
       };
     });
@@ -1228,9 +1182,7 @@ export const getCurriculum = asyncHandler(
               enrollment,
               accessState,
             })
-          : {
-              isUnlocked: false,
-            };
+          : { isUnlocked: false };
 
         const isUnlocked =
           lastAccessed.isFreePreview === true ||
@@ -1267,9 +1219,6 @@ export const getCurriculum = asyncHandler(
         }
       }
     }
-
-    // Never return a raw Lesson document here.
-    // It contains protected video metadata.
 
     const safeResumeLesson = resumeLesson
       ? sanitizeLesson(resumeLesson)
@@ -1321,19 +1270,14 @@ export const getCurriculum = asyncHandler(
         access: {
           hasEnrollment:
             accessState.hasEnrollment,
-
           canAccessCourse:
             accessState.canAccessCourse,
-
           hasFullAccess:
             accessState.hasFullAccess,
-
           unlockedStages:
             accessState.unlockedStages,
-
           accessRevoked:
             enrollment?.courseAccess?.accessRevoked === true,
-
           reason:
             accessState.reason,
         },
@@ -1359,16 +1303,13 @@ export const getCurriculum = asyncHandler(
 // ============================================================
 // GET SINGLE LESSON
 // ============================================================
+
 export const getLesson = asyncHandler(
   async (req, res) => {
     const { id } = req.params;
 
     if (!isValidObjectId(id)) {
-      return sendResponse(
-        res,
-        400,
-        "Invalid lesson ID"
-      );
+      return sendResponse(res, 400, "Invalid lesson ID");
     }
 
     const access = await checkStudentLessonAccess({
@@ -1447,9 +1388,6 @@ export const getLesson = asyncHandler(
         }
       );
 
-      // Keep protected file metadata available internally.
-      // sanitizeResource() removes it before responding.
-
       resources = await Resource.find({
         lesson: lesson._id,
         course: lesson.course,
@@ -1475,10 +1413,7 @@ export const getLesson = asyncHandler(
       "Lesson retrieved successfully",
       {
         lesson: safeLesson,
-
-        // Includes progress.resourceReadings.
         progress,
-
         completionRequirements,
 
         access: {
@@ -1492,6 +1427,7 @@ export const getLesson = asyncHandler(
     );
   }
 );
+
 // ============================================================
 // COMPLETE LESSON
 // ============================================================
@@ -1501,11 +1437,7 @@ export const completeLesson = asyncHandler(
     const { id } = req.params;
 
     if (!isValidObjectId(id)) {
-      return sendResponse(
-        res,
-        400,
-        "Invalid lesson ID"
-      );
+      return sendResponse(res, 400, "Invalid lesson ID");
     }
 
     const access = await checkStudentLessonAccess({
@@ -1541,10 +1473,6 @@ export const completeLesson = asyncHandler(
       );
     }
 
-    // --------------------------------------------------------
-
-    // --------------------------------------------------------
-
     const existingProgress = await Progress.findOne({
       student: req.user._id,
       lesson: lesson._id,
@@ -1559,102 +1487,122 @@ export const completeLesson = asyncHandler(
       );
     }
 
-const attachedResources = await Resource.find({
-  lesson: lesson._id,
-  course: lesson.course,
-});
+    // --------------------------------------------------------
+    // VERIFY SERVER-RECORDED COMPLETION REQUIREMENTS
+    // --------------------------------------------------------
 
-const requirements =
-  await getFullCompletionRequirements({
-    lesson,
-    progress: existingProgress,
-    resources: attachedResources,
-  });
+    const attachedResources = await Resource.find({
+      lesson: lesson._id,
+      course: lesson.course,
+    });
 
-// Unavailable lessons cannot be completed.
-if (requirements.type === "unavailable") {
-  return sendResponse(
-    res,
-    409,
-    requirements.reason
-  );
-}
+    const requirements =
+      await getFullCompletionRequirements({
+        lesson,
+        progress: existingProgress,
+        resources: attachedResources,
+      });
 
-// Unrecorded live lessons require attendance verification.
-if (requirements.type === "live_attendance") {
-  return sendResponse(
-    res,
-    409,
-    requirements.reason
-  );
-}
-
-// Check the lesson's own completion requirements.
-if (requirements.type === "video") {
-  if (requirements.totalDuration <= 0) {
-    return sendResponse(
-      res,
-      400,
-      "This video lesson has an invalid duration configuration"
-    );
-  }
-
-  if (
-    requirements.watchedPercentage <
-    VIDEO_COMPLETION_THRESHOLD
-  ) {
-    return sendResponse(
-      res,
-      403,
-      `Watch at least ${VIDEO_COMPLETION_THRESHOLD}% of this video before completing the lesson`,
-      {
-        completionRequirements: requirements,
-      }
-    );
-  }
-} else if (requirements.type === "reading") {
-  if (
-    !requirements.canComplete &&
-    (
-      requirements.activeSeconds <
-        requirements.requiredSeconds ||
-      !requirements.reachedEnd
-    )
-  ) {
-    return sendResponse(
-      res,
-      403,
-      "Continue reading until you reach the end and meet the minimum reading time",
-      {
-        completionRequirements: requirements,
-      }
-    );
-  }
-}
-
-// Every attached resource must also be completed.
-if (!requirements.resources.allCompleted) {
-  return sendResponse(
-    res,
-    403,
-    "Read every attached PDF resource before completing this lesson",
-    {
-      completionRequirements: requirements,
+    if (requirements.type === "unavailable") {
+      return sendResponse(
+        res,
+        409,
+        requirements.reason
+      );
     }
-  );
-}
 
-// Final combined verification.
-if (!requirements.canComplete) {
-  return sendResponse(
-    res,
-    403,
-    "You have not met all lesson completion requirements",
-    {
-      completionRequirements: requirements,
+    if (requirements.type === "live_attendance") {
+      return sendResponse(
+        res,
+        409,
+        requirements.reason
+      );
     }
-  );
-}
+
+    // --------------------------------------------------------
+    // VIDEO REQUIREMENTS
+    // --------------------------------------------------------
+
+    if (requirements.type === "video") {
+      if (requirements.totalDuration <= 0) {
+        return sendResponse(
+          res,
+          400,
+          "This video lesson has an invalid duration configuration"
+        );
+      }
+
+      if (
+        requirements.watchedPercentage <
+        VIDEO_COMPLETION_THRESHOLD
+      ) {
+        return sendResponse(
+          res,
+          403,
+          `Watch at least ${VIDEO_COMPLETION_THRESHOLD}% of this video before completing the lesson`,
+          {
+            completionRequirements: requirements,
+          }
+        );
+      }
+    }
+
+    // --------------------------------------------------------
+    // LESSON READING REQUIREMENTS
+    // --------------------------------------------------------
+
+    else if (requirements.type === "reading") {
+      if (
+        requirements.activeSeconds <
+          requirements.requiredSeconds ||
+        !requirements.reachedEnd
+      ) {
+        return sendResponse(
+          res,
+          403,
+          "Continue reading until you reach the end and meet the minimum reading time",
+          {
+            completionRequirements: requirements,
+          }
+        );
+      }
+    } else {
+      return sendResponse(
+        res,
+        409,
+        "This lesson type does not support automatic completion"
+      );
+    }
+
+    // --------------------------------------------------------
+    // ATTACHED RESOURCE REQUIREMENTS
+    // --------------------------------------------------------
+
+    if (!requirements.resources.allCompleted) {
+      return sendResponse(
+        res,
+        403,
+        "Read every attached PDF resource before completing this lesson",
+        {
+          completionRequirements: requirements,
+        }
+      );
+    }
+
+    // --------------------------------------------------------
+    // FINAL COMBINED VALIDATION
+    // --------------------------------------------------------
+
+    if (!requirements.canComplete) {
+      return sendResponse(
+        res,
+        403,
+        "You have not met all lesson completion requirements",
+        {
+          completionRequirements: requirements,
+        }
+      );
+    }
 
     const now = new Date();
 
@@ -1665,9 +1613,7 @@ if (!requirements.canComplete) {
     const progress = await Progress.findOneAndUpdate(
       {
         _id: existingProgress._id,
-        isCompleted: {
-          $ne: true,
-        },
+        isCompleted: { $ne: true },
       },
       {
         $set: {
@@ -1756,9 +1702,6 @@ if (!requirements.canComplete) {
       );
     }
 
-    // Match the curriculum: only published lessons
-    // inside published modules count toward completion.
-
     const publishedModules = await Module.find({
       course: course._id,
       isPublished: true,
@@ -1771,9 +1714,7 @@ if (!requirements.canComplete) {
       publishedModuleIds.length > 0
         ? await Lesson.find({
             course: course._id,
-            module: {
-              $in: publishedModuleIds,
-            },
+            module: { $in: publishedModuleIds },
             isPublished: true,
           }).distinct("_id")
         : [];
@@ -1815,9 +1756,6 @@ if (!requirements.canComplete) {
     // --------------------------------------------------------
     // LESSON XP AND STUDENT COUNTERS
     // --------------------------------------------------------
-
-    // Only the request that successfully adds this lesson
-    // to completedLessons awards lesson XP.
 
     if (updatedEnrollment) {
       const lessonXP =
@@ -1870,9 +1808,7 @@ if (!requirements.canComplete) {
         await Enrollment.findOneAndUpdate(
           {
             _id: currentEnrollment._id,
-            isCompleted: {
-              $ne: true,
-            },
+            isCompleted: { $ne: true },
           },
           {
             $set: {
@@ -1943,37 +1879,12 @@ if (!requirements.canComplete) {
 // UPDATE LESSON PROGRESS
 // ============================================================
 
-// Video request:
-//
-// {
-//   activityType: "video",
-//   currentTime: 35,
-//   isPlaying: true,
-//   isVisible: true
-// }
-//
-// Reading request:
-//
-// {
-//   activityType: "reading",
-//   scrollPercent: 45,
-//   isActive: true,
-//   isVisible: true
-// }
-//
-// The browser must NEVER submit cumulative watched time,
-// watched percentage, reading seconds, or word count.
-
 export const updateProgress = asyncHandler(
   async (req, res) => {
     const { id } = req.params;
 
     if (!isValidObjectId(id)) {
-      return sendResponse(
-        res,
-        400,
-        "Invalid lesson ID"
-      );
+      return sendResponse(res, 400, "Invalid lesson ID");
     }
 
     const access = await checkStudentLessonAccess({
@@ -2003,9 +1914,6 @@ export const updateProgress = asyncHandler(
     const expectedType =
       getLessonCompletionType(lesson);
 
-    // These lesson types must not accept video or reading
-    // heartbeat requests.
-
     if (expectedType === "unavailable") {
       return sendResponse(
         res,
@@ -2027,10 +1935,10 @@ export const updateProgress = asyncHandler(
     ).toLowerCase();
 
     if (
-  !["video", "reading", "resource"].includes(
-    activityType
-  )
-) {
+      !["video", "reading", "resource"].includes(
+        activityType
+      )
+    ) {
       return sendResponse(
         res,
         400,
@@ -2039,9 +1947,9 @@ export const updateProgress = asyncHandler(
     }
 
     if (
-  activityType !== "resource" &&
-  activityType !== expectedType
-) {
+      activityType !== "resource" &&
+      activityType !== expectedType
+    ) {
       return sendResponse(
         res,
         400,
@@ -2065,247 +1973,290 @@ export const updateProgress = asyncHandler(
       );
     }
 
-    // Do not continue accumulating progress after completion.
+    // --------------------------------------------------------
+    // ALREADY COMPLETED
+    // --------------------------------------------------------
 
     if (progress.isCompleted) {
+      const attachedResources = await Resource.find({
+        lesson: lesson._id,
+        course: lesson.course,
+      });
+
+      const completionRequirements =
+        await getFullCompletionRequirements({
+          lesson,
+          progress,
+          resources: attachedResources,
+        });
+
       return sendResponse(
         res,
         200,
         "This lesson has already been completed",
         {
           progress,
-          completionRequirements:
-            getCompletionRequirements(
-              lesson,
-              progress
-            ),
+          completionRequirements,
         }
       );
     }
 
-// --------------------------------------------------------
-// RESOURCE PDF READING HEARTBEAT
-// --------------------------------------------------------
+    // --------------------------------------------------------
+    // RESOURCE PDF READING HEARTBEAT
+    // --------------------------------------------------------
 
-if (activityType === "resource") {
-  const resourceId = req.body?.resourceId;
-  const currentPage = Number(req.body?.currentPage);
+    if (activityType === "resource") {
+      const resourceId = req.body?.resourceId;
+      const currentPage = Number(
+        req.body?.currentPage
+      );
 
-  const isActive = req.body?.isActive === true;
-  const isVisible = req.body?.isVisible === true;
+      const isActive =
+        req.body?.isActive === true;
 
-  if (!isValidObjectId(resourceId)) {
-    return sendResponse(
-      res,
-      400,
-      "Invalid resource ID"
-    );
-  }
+      const isVisible =
+        req.body?.isVisible === true;
 
-  if (
-    !Number.isInteger(currentPage) ||
-    currentPage < 1
-  ) {
-    return sendResponse(
-      res,
-      400,
-      "Invalid PDF page position"
-    );
-  }
+      if (!isValidObjectId(resourceId)) {
+        return sendResponse(
+          res,
+          400,
+          "Invalid resource ID"
+        );
+      }
 
-  // The resource must belong to this exact lesson and course.
-  const resource = await Resource.findOne({
-    _id: resourceId,
-    lesson: lesson._id,
-    course: lesson.course,
-  });
+      if (
+        !Number.isInteger(currentPage) ||
+        currentPage < 1
+      ) {
+        return sendResponse(
+          res,
+          400,
+          "Invalid PDF page position"
+        );
+      }
 
-  if (!resource) {
-    return sendResponse(
-      res,
-      404,
-      "Resource not found in this lesson"
-    );
-  }
+      const resource = await Resource.findOne({
+        _id: resourceId,
+        lesson: lesson._id,
+        course: lesson.course,
+      });
 
-  let metadata;
+      if (!resource) {
+        return sendResponse(
+          res,
+          404,
+          "Resource not found in this lesson"
+        );
+      }
 
-  try {
-    metadata = await getVerifiedPdfMetadata(resource);
-  } catch (error) {
-    return sendResponse(
-      res,
-      error.statusCode || 422,
-      error.message
-    );
-  }
+      let metadata;
 
-  // Never trust the page count supplied by the browser.
-  if (currentPage > metadata.totalPages) {
-    return sendResponse(
-      res,
-      400,
-      "The requested page exceeds the verified PDF page count"
-    );
-  }
+      try {
+        metadata =
+          await getVerifiedPdfMetadata(resource);
+      } catch (error) {
+        return sendResponse(
+          res,
+          error.statusCode || 422,
+          error.message
+        );
+      }
 
-  const existingReading =
-    progress.resourceReadings?.find((item) =>
-      sameId(item.resource, resource._id)
-    );
+      if (currentPage > metadata.totalPages) {
+        return sendResponse(
+          res,
+          400,
+          "The requested page exceeds the verified PDF page count"
+        );
+      }
 
-  const previousHeartbeat =
-    existingReading?.lastHeartbeatAt || null;
+      const existingReading =
+        progress.resourceReadings?.find((item) =>
+          sameId(item.resource, resource._id)
+        );
 
-  const wasPreviouslyActive =
-    existingReading?.wasActive === true &&
-    existingReading?.wasVisible === true;
+      const previousHeartbeat =
+        existingReading?.lastHeartbeatAt || null;
 
-  let creditedSeconds = 0;
+      const wasPreviouslyActive =
+        existingReading?.wasActive === true &&
+        existingReading?.wasVisible === true;
 
-  if (previousHeartbeat && wasPreviouslyActive) {
-    const elapsedSeconds =
-      (now.getTime() -
-        new Date(previousHeartbeat).getTime()) /
-      1000;
+      let creditedSeconds = 0;
 
-    if (
-      elapsedSeconds > 0 &&
-      elapsedSeconds <= MAX_HEARTBEAT_INTERVAL_SECONDS
-    ) {
-      creditedSeconds = Math.min(
-        elapsedSeconds,
-        MAX_HEARTBEAT_INTERVAL_SECONDS
+      if (previousHeartbeat && wasPreviouslyActive) {
+        const elapsedSeconds =
+          (now.getTime() -
+            new Date(previousHeartbeat).getTime()) /
+          1000;
+
+        if (
+          elapsedSeconds > 0 &&
+          elapsedSeconds <=
+            MAX_HEARTBEAT_INTERVAL_SECONDS
+        ) {
+          creditedSeconds = Math.min(
+            elapsedSeconds,
+            MAX_HEARTBEAT_INTERVAL_SECONDS
+          );
+        }
+      }
+
+      creditedSeconds = roundSeconds(
+        Math.max(0, creditedSeconds)
+      );
+
+      const existingVisitedPages = [
+        ...new Set(
+          (existingReading?.visitedPages || [])
+            .map(Number)
+            .filter(
+              (page) =>
+                Number.isInteger(page) &&
+                page >= 1 &&
+                page <= metadata.totalPages
+            )
+        ),
+      ];
+
+      const nextVisitedPages = [
+        ...new Set([
+          ...existingVisitedPages,
+          currentPage,
+        ]),
+      ];
+
+      const readingPercentage = Math.min(
+        100,
+        (nextVisitedPages.length /
+          metadata.totalPages) *
+          100
+      );
+
+      const reachedEnd =
+        readingPercentage >=
+        RESOURCE_READING_END_THRESHOLD;
+
+      if (!existingReading) {
+        await Progress.updateOne(
+          {
+            _id: progress._id,
+            isCompleted: { $ne: true },
+            "resourceReadings.resource": {
+              $ne: resource._id,
+            },
+          },
+          {
+            $push: {
+              resourceReadings: {
+                resource: resource._id,
+                totalPages: metadata.totalPages,
+                requiredSeconds:
+                  metadata.requiredSeconds,
+                highestPage: currentPage,
+                visitedPages: [currentPage],
+                readingPercentage:
+                  roundSeconds(readingPercentage),
+                activeSeconds: 0,
+                lastHeartbeatAt: now,
+                wasActive: isActive,
+                wasVisible: isVisible,
+                reachedEnd,
+              },
+            },
+          }
+        );
+      } else {
+        const readingFilter = {
+          _id: progress._id,
+          isCompleted: { $ne: true },
+          resourceReadings: {
+            $elemMatch: {
+              resource: resource._id,
+              lastHeartbeatAt: previousHeartbeat,
+            },
+          },
+        };
+
+        await Progress.updateOne(
+          readingFilter,
+          {
+            $set: {
+              "resourceReadings.$.lastHeartbeatAt": now,
+              "resourceReadings.$.totalPages":
+                metadata.totalPages,
+              "resourceReadings.$.requiredSeconds":
+                metadata.requiredSeconds,
+              "resourceReadings.$.readingPercentage":
+                roundSeconds(readingPercentage),
+              "resourceReadings.$.wasActive": isActive,
+              "resourceReadings.$.wasVisible": isVisible,
+              "resourceReadings.$.reachedEnd":
+                reachedEnd,
+            },
+
+            $addToSet: {
+              "resourceReadings.$.visitedPages":
+                currentPage,
+            },
+
+            $max: {
+              "resourceReadings.$.highestPage":
+                currentPage,
+            },
+
+            $inc: {
+              "resourceReadings.$.activeSeconds":
+                creditedSeconds,
+            },
+          }
+        );
+      }
+
+      const latestProgress =
+        await Progress.findById(progress._id);
+
+      if (!latestProgress) {
+        return sendResponse(
+          res,
+          404,
+          "Lesson progress not found"
+        );
+      }
+
+      const attachedResources = await Resource.find({
+        lesson: lesson._id,
+        course: lesson.course,
+      });
+
+      const completionRequirements =
+        await getFullCompletionRequirements({
+          lesson,
+          progress: latestProgress,
+          resources: attachedResources,
+        });
+
+      await Enrollment.findByIdAndUpdate(
+        access.enrollment._id,
+        {
+          $set: {
+            lastAccessedAt: now,
+            lastAccessedLesson: lesson._id,
+          },
+        }
+      );
+
+      return sendResponse(
+        res,
+        200,
+        "Resource reading progress updated",
+        {
+          progress: latestProgress,
+          completionRequirements,
+        }
       );
     }
-  }
-
-  creditedSeconds = roundSeconds(
-    Math.max(0, creditedSeconds)
-  );
-
-  const readingPercentage = Math.min(
-    100,
-    (currentPage / metadata.totalPages) * 100
-  );
-
-  const reachedEnd =
-    readingPercentage >=
-    RESOURCE_READING_END_THRESHOLD;
-
-  if (!existingReading) {
-    await Progress.updateOne(
-      {
-        _id: progress._id,
-        isCompleted: { $ne: true },
-        "resourceReadings.resource": {
-          $ne: resource._id,
-        },
-      },
-      {
-        $push: {
-          resourceReadings: {
-            resource: resource._id,
-            totalPages: metadata.totalPages,
-            requiredSeconds: metadata.requiredSeconds,
-            highestPage: currentPage,
-            readingPercentage: roundSeconds(
-              readingPercentage
-            ),
-            activeSeconds: 0,
-            lastHeartbeatAt: now,
-            wasActive: isActive,
-            wasVisible: isVisible,
-            reachedEnd,
-          },
-        },
-      }
-    );
-  } else {
-    const readingFilter = {
-      _id: progress._id,
-      isCompleted: { $ne: true },
-      resourceReadings: {
-        $elemMatch: {
-          resource: resource._id,
-          lastHeartbeatAt: previousHeartbeat,
-        },
-      },
-    };
-
-    await Progress.updateOne(
-      readingFilter,
-      {
-        $set: {
-          "resourceReadings.$.lastHeartbeatAt": now,
-          "resourceReadings.$.totalPages":
-            metadata.totalPages,
-          "resourceReadings.$.requiredSeconds":
-            metadata.requiredSeconds,
-          "resourceReadings.$.readingPercentage":
-            roundSeconds(readingPercentage),
-          "resourceReadings.$.wasActive": isActive,
-          "resourceReadings.$.wasVisible": isVisible,
-        },
-
-        $max: {
-          "resourceReadings.$.highestPage":
-            currentPage,
-        },
-
-        $inc: {
-          "resourceReadings.$.activeSeconds":
-            creditedSeconds,
-        },
-      }
-    );
-  }
-
-  const latestProgress =
-    await Progress.findById(progress._id);
-
-  if (!latestProgress) {
-    return sendResponse(
-      res,
-      404,
-      "Lesson progress not found"
-    );
-  }
-
-  const attachedResources = await Resource.find({
-    lesson: lesson._id,
-    course: lesson.course,
-  });
-
-  const completionRequirements =
-    await getFullCompletionRequirements({
-      lesson,
-      progress: latestProgress,
-      resources: attachedResources,
-    });
-
-  await Enrollment.findByIdAndUpdate(
-    access.enrollment._id,
-    {
-      $set: {
-        lastAccessedAt: now,
-        lastAccessedLesson: lesson._id,
-      },
-    }
-  );
-
-  return sendResponse(
-    res,
-    200,
-    "Resource reading progress updated",
-    {
-      progress: latestProgress,
-      completionRequirements,
-    }
-  );
-}
-
-
 
     // --------------------------------------------------------
     // VIDEO HEARTBEAT
@@ -2356,12 +2307,6 @@ if (activityType === "resource") {
       const previousPosition = Number(
         progress.lastPosition || 0
       );
-
-      // IMPORTANT:
-      // Credit the interval using the activity state
-      // saved by the PREVIOUS heartbeat, not the incoming
-      // state. This captures the interval before a pause
-      // or visibility-change event.
 
       const wasPreviouslyActive =
         progress.videoWasPlaying === true &&
@@ -2419,39 +2364,33 @@ if (activityType === "resource") {
             )
           : 0;
 
-      // Compare the previous heartbeat timestamp.
-      // Only one concurrent request can claim this interval.
-
       const heartbeatFilter = {
         _id: progress._id,
-        isCompleted: {
-          $ne: true,
-        },
+        isCompleted: { $ne: true },
         videoLastHeartbeatAt:
           previousHeartbeat,
       };
 
       const updateResult = await Progress.updateOne(
-  heartbeatFilter,
-  {
-    $set: {
-      videoLastHeartbeatAt: now,
-      lastPosition: safeCurrentTime,
-      totalDuration,
-      watchedDuration: newWatchedDuration,
-      watchedPercentage: roundSeconds(
-        newWatchedPercentage
-      ),
-      lastAccessedAt: now,
-      enrollment: access.enrollment._id,
-      course: lesson.course,
+        heartbeatFilter,
+        {
+          $set: {
+            videoLastHeartbeatAt: now,
+            lastPosition: safeCurrentTime,
+            totalDuration,
+            watchedDuration: newWatchedDuration,
+            watchedPercentage: roundSeconds(
+              newWatchedPercentage
+            ),
+            lastAccessedAt: now,
+            enrollment: access.enrollment._id,
+            course: lesson.course,
+            videoWasPlaying: isPlaying,
+            videoWasVisible: isVisible,
+          },
+        }
+      );
 
-      // Save the incoming state for the next interval.
-      videoWasPlaying: isPlaying,
-      videoWasVisible: isVisible,
-    },
-  }
-);
       const latestProgress =
         await Progress.findById(progress._id);
 
@@ -2473,11 +2412,17 @@ if (activityType === "resource") {
         }
       );
 
+      const attachedResources = await Resource.find({
+        lesson: lesson._id,
+        course: lesson.course,
+      });
+
       const completionRequirements =
-        getCompletionRequirements(
+        await getFullCompletionRequirements({
           lesson,
-          latestProgress
-        );
+          progress: latestProgress,
+          resources: attachedResources,
+        });
 
       return sendResponse(
         res,
@@ -2493,7 +2438,7 @@ if (activityType === "resource") {
     }
 
     // --------------------------------------------------------
-    // READING HEARTBEAT
+    // LESSON READING HEARTBEAT
     // --------------------------------------------------------
 
     const scrollPercent = Number(
@@ -2525,9 +2470,6 @@ if (activityType === "resource") {
 
     const previousHeartbeat =
       progress.readingLastHeartbeatAt || null;
-
-    // Use the PREVIOUS reading activity state when
-    // deciding whether to credit the elapsed interval.
 
     const wasPreviouslyActive =
       progress.readingWasActive === true &&
@@ -2564,9 +2506,7 @@ if (activityType === "resource") {
 
     const readingFilter = {
       _id: progress._id,
-      isCompleted: {
-        $ne: true,
-      },
+      isCompleted: { $ne: true },
       readingLastHeartbeatAt:
         previousHeartbeat,
     };
@@ -2577,9 +2517,6 @@ if (activityType === "resource") {
         lastAccessedAt: now,
         enrollment: access.enrollment._id,
         course: lesson.course,
-
-        // Save the incoming state for the NEXT interval.
-
         readingWasActive: isActive,
         readingWasVisible: isVisible,
       },
@@ -2626,11 +2563,17 @@ if (activityType === "resource") {
       }
     );
 
+    const attachedResources = await Resource.find({
+      lesson: lesson._id,
+      course: lesson.course,
+    });
+
     const completionRequirements =
-      getCompletionRequirements(
+      await getFullCompletionRequirements({
         lesson,
-        latestProgress
-      );
+        progress: latestProgress,
+        resources: attachedResources,
+      });
 
     return sendResponse(
       res,
@@ -2645,4 +2588,3 @@ if (activityType === "resource") {
     );
   }
 );
-

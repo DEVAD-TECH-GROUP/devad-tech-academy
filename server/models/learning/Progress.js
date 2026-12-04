@@ -31,6 +31,17 @@ const resourceReadingSchema = new mongoose.Schema(
       min: 0,
     },
 
+highestPage: {
+  type: Number,
+  default: 0,
+  min: 0,
+},
+
+visitedPages: {
+  type: [Number],
+  default: [],
+},
+
     readingPercentage: {
       type: Number,
       default: 0,
