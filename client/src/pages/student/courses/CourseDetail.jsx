@@ -899,12 +899,7 @@ export default function CourseDetail() {
   };
 
   const handleContinue = () => {
-    if (course?.firstLesson) {
-      navigate(`/student/courses/${id}/lesson/${course.firstLesson}`);
-      return;
-    }
-
-    navigate(`/student/courses/${id}`);
+    navigate(`/student/courses/${id}/lesson/start`);
   };
 
   // ----------------------------------------------------------

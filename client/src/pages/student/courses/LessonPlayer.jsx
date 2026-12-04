@@ -21,7 +21,7 @@ import LessonContent from "./LessonContent";
 // SIDEBAR
 // ------------------------------------------------------------
 
-function CurriculumSidebar({ modules, activeLessonId, onSelect }) {
+function CurriculumSidebar({ modules = [], activeLessonId, onSelect }) {
   return (
     <div className="bg-surface border border-border rounded-2xl p-3 space-y-4">
       {modules.map((module) => (
@@ -31,13 +31,13 @@ function CurriculumSidebar({ modules, activeLessonId, onSelect }) {
 
             {module.locked && (
               <p className="text-[10px] text-yellow-500 mt-0.5">
-                🔒 {module.lockedMessage}
+                🔒 {module.lockedMessage || "This module is locked."}
               </p>
             )}
           </div>
 
           <div className="space-y-0.5">
-            {module.lessons.map((lesson) => {
+            {(module.lessons || []).map((lesson) => {
               const active = lesson._id === activeLessonId;
 
               return (
@@ -68,7 +68,7 @@ function CurriculumSidebar({ modules, activeLessonId, onSelect }) {
               );
             })}
 
-            {module.lessons.length === 0 && (
+            {(!module.lessons || module.lessons.length === 0) && (
               <p className="px-2 py-1 text-[11px] text-muted">
                 No lessons yet.
               </p>
@@ -80,8 +80,12 @@ function CurriculumSidebar({ modules, activeLessonId, onSelect }) {
   );
 }
 
-function LiveClassesPanel({ liveClasses }) {
-  if (!liveClasses?.length) return null;
+// ------------------------------------------------------------
+// LIVE CLASSES
+// ------------------------------------------------------------
+
+function LiveClassesPanel({ liveClasses = [] }) {
+  if (!liveClasses.length) return null;
 
   return (
     <div className="bg-surface border border-border rounded-2xl p-3">
@@ -122,20 +126,42 @@ function LiveClassesPanel({ liveClasses }) {
 }
 
 // ------------------------------------------------------------
+// LOADING
+// ------------------------------------------------------------
+
+function LessonPlayerSkeleton() {
+  return (
+    <div className="space-y-4">
+      {[...Array(3)].map((_, index) => (
+        <SkeletonCard key={index} />
+      ))}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------
 // PAGE
 // ------------------------------------------------------------
 
 export default function LessonPlayer() {
   const { id: courseId, lessonId } = useParams();
+
   const navigate = useNavigate();
 
+  // ----------------------------------------------------------
+  // STATE
+  // ----------------------------------------------------------
+
   const [curriculum, setCurriculum] = useState(null);
+
   const [loadingCurriculum, setLoadingCurriculum] = useState(true);
+
   const [curriculumError, setCurriculumError] = useState("");
 
-  // { lesson, progress, completed }
   const [lessonData, setLessonData] = useState(null);
+
   const [loadingLesson, setLoadingLesson] = useState(false);
+
   const [lessonError, setLessonError] = useState("");
 
   const [completing, setCompleting] = useState(false);
@@ -149,119 +175,211 @@ export default function LessonPlayer() {
   useEffect(() => {
     let mounted = true;
 
-    setLoadingCurriculum(true);
-    setCurriculumError("");
+    const loadCurriculum = async () => {
+      setLoadingCurriculum(true);
+      setCurriculumError("");
+      setCurriculum(null);
+      setLessonData(null);
+      setLessonError("");
 
-    getCurriculum(courseId)
-      .then((response) => {
-        if (mounted) setCurriculum(getResponseData(response));
-      })
-      .catch((error) => {
-        if (mounted) {
-          setCurriculumError(
-            error.response?.data?.message || "Could not load this course.",
-          );
+      try {
+        const response = await getCurriculum(courseId);
+
+        if (!mounted) return;
+
+        const result = getResponseData(response);
+
+        if (!result || !Array.isArray(result.modules)) {
+          throw new Error("Invalid course curriculum response.");
         }
-      })
-      .finally(() => {
-        if (mounted) setLoadingCurriculum(false);
-      });
+
+        setCurriculum(result);
+      } catch (error) {
+        if (!mounted) return;
+
+        setCurriculumError(
+          error.response?.data?.message ||
+            error.message ||
+            "Could not load this course.",
+        );
+      } finally {
+        if (mounted) {
+          setLoadingCurriculum(false);
+        }
+      }
+    };
+
+    loadCurriculum();
 
     return () => {
       mounted = false;
     };
   }, [courseId]);
 
-  const flatLessons = useMemo(
-    () => (curriculum?.modules || []).flatMap((module) => module.lessons),
-    [curriculum],
-  );
-
-  const activeLesson = flatLessons.find((lesson) => lesson._id === lessonId);
-
   // ----------------------------------------------------------
-  // "start" → redirect to the resume lesson
+  // FLATTEN CURRICULUM
   // ----------------------------------------------------------
 
-  useEffect(() => {
-    if (!isStart || !curriculum?.resumeLessonId) return;
-
-    navigate(
-      `/student/courses/${courseId}/lesson/${curriculum.resumeLessonId}`,
-      { replace: true },
+  const flatLessons = useMemo(() => {
+    return (curriculum?.modules || []).flatMap((module) =>
+      (module.lessons || []).map((lesson) => ({
+        ...lesson,
+        moduleId: module._id,
+        moduleTitle: module.title,
+        moduleLocked: Boolean(module.locked),
+        moduleLockedMessage: module.lockedMessage,
+      })),
     );
-  }, [isStart, curriculum, courseId, navigate]);
+  }, [curriculum]);
 
   // ----------------------------------------------------------
-  // LOAD LESSON
+  // FIND ACTIVE LESSON
+  // ----------------------------------------------------------
+
+  const activeLesson = useMemo(() => {
+    return flatLessons.find((lesson) => lesson._id === lessonId) || null;
+  }, [flatLessons, lessonId]);
+
+  // ----------------------------------------------------------
+  // FIRST AVAILABLE LESSON
+  // ----------------------------------------------------------
+
+  const firstUnlockedLesson = useMemo(() => {
+    return (
+      flatLessons.find((lesson) => !lesson.locked && !lesson.moduleLocked) ||
+      null
+    );
+  }, [flatLessons]);
+
+  // ----------------------------------------------------------
+  // RESUME LESSON
+  // ----------------------------------------------------------
+
+  const startLessonId =
+    curriculum?.resumeLessonId || firstUnlockedLesson?._id || null;
+
+  // ----------------------------------------------------------
+  // START ROUTE REDIRECT
   // ----------------------------------------------------------
 
   useEffect(() => {
-    if (isStart || !curriculum) return undefined;
+    if (!isStart || !curriculum || !startLessonId) {
+      return;
+    }
 
-    setLessonData(null);
-    setLessonError("");
+    navigate(`/student/courses/${courseId}/lesson/${startLessonId}`, {
+      replace: true,
+    });
+  }, [isStart, curriculum, startLessonId, courseId, navigate]);
 
-    // Locked lessons are never requested.
-    if (activeLesson?.locked) return undefined;
+  // ----------------------------------------------------------
+  // LOAD INDIVIDUAL LESSON
+  // ----------------------------------------------------------
+
+  useEffect(() => {
+    if (isStart || !curriculum) {
+      return undefined;
+    }
 
     let mounted = true;
 
-    setLoadingLesson(true);
+    setLessonData(null);
+    setLessonError("");
+    setLoadingLesson(false);
 
-    getLesson(lessonId)
-      .then((response) => {
+    // Ensure the lesson belongs to this course.
+    if (!activeLesson) {
+      setLessonError("This lesson is not available in this course.");
+
+      return undefined;
+    }
+
+    // Never request locked lessons.
+    if (activeLesson.locked || activeLesson.moduleLocked) {
+      return undefined;
+    }
+
+    const loadLesson = async () => {
+      setLoadingLesson(true);
+
+      try {
+        const response = await getLesson(lessonId);
+
         if (!mounted) return;
 
-        const data = getResponseData(response);
+        const result = getResponseData(response);
+
+        if (!result?.lesson) {
+          throw new Error("Lesson information was not returned.");
+        }
 
         setLessonData({
-          lesson: data.lesson,
-          progress: data.progress,
-          completed: Boolean(data.progress?.isCompleted),
+          lesson: result.lesson,
+          progress: result.progress || null,
+          completed: Boolean(result.progress?.isCompleted),
         });
-      })
-      .catch((error) => {
+      } catch (error) {
+        if (!mounted) return;
+
+        setLessonError(
+          error.response?.data?.message ||
+            error.message ||
+            "Could not load this lesson.",
+        );
+      } finally {
         if (mounted) {
-          setLessonError(
-            error.response?.data?.message || "Could not load this lesson.",
-          );
+          setLoadingLesson(false);
         }
-      })
-      .finally(() => {
-        if (mounted) setLoadingLesson(false);
-      });
+      }
+    };
+
+    loadLesson();
 
     return () => {
       mounted = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lessonId, isStart, Boolean(curriculum)]);
+  }, [lessonId, isStart, curriculum, activeLesson]);
 
   // ----------------------------------------------------------
-  // ACTIONS
+  // NAVIGATE TO LESSON
   // ----------------------------------------------------------
 
   const goToLesson = useCallback(
     (lesson) => {
+      if (!lesson?._id) return;
+
       navigate(`/student/courses/${courseId}/lesson/${lesson._id}`);
     },
     [courseId, navigate],
   );
 
-  const nextLesson = useMemo(() => {
-    const index = flatLessons.findIndex((lesson) => lesson._id === lessonId);
+  // ----------------------------------------------------------
+  // NEXT UNLOCKED LESSON
+  // ----------------------------------------------------------
 
-    if (index === -1) return null;
+  const nextLesson = useMemo(() => {
+    const currentIndex = flatLessons.findIndex(
+      (lesson) => lesson._id === lessonId,
+    );
+
+    if (currentIndex === -1) return null;
 
     return (
-      flatLessons.slice(index + 1).find((lesson) => !lesson.locked) || null
+      flatLessons
+        .slice(currentIndex + 1)
+        .find((lesson) => !lesson.locked && !lesson.moduleLocked) || null
     );
   }, [flatLessons, lessonId]);
 
+  // ----------------------------------------------------------
+  // MARK LESSON COMPLETE
+  // ----------------------------------------------------------
+
   const markComplete = useCallback(
     async ({ silent = false } = {}) => {
-      if (completing || !lessonData || lessonData.completed) return;
+      if (completing || !lessonData || lessonData.completed) {
+        return;
+      }
 
       const currentId = lessonData.lesson._id;
 
@@ -269,41 +387,58 @@ export default function LessonPlayer() {
 
       try {
         const response = await completeLesson(currentId);
+
         const result = getResponseData(response);
 
-        setLessonData((current) =>
-          current && current.lesson._id === currentId
-            ? { ...current, completed: true }
-            : current,
-        );
+        // Update the active lesson.
+        setLessonData((current) => {
+          if (!current || current.lesson._id !== currentId) {
+            return current;
+          }
 
+          return {
+            ...current,
+            completed: true,
+            progress: current.progress
+              ? {
+                  ...current.progress,
+                  isCompleted: true,
+                }
+              : current.progress,
+          };
+        });
+
+        // Update curriculum completion state.
         setCurriculum((current) => {
           if (!current) return current;
 
           const modules = current.modules.map((module) => ({
             ...module,
-            lessons: module.lessons.map((lesson) =>
+            lessons: (module.lessons || []).map((lesson) =>
               lesson._id === currentId
                 ? { ...lesson, completed: true }
                 : lesson,
             ),
           }));
 
+          const completedLessons = modules
+            .flatMap((module) => module.lessons || [])
+            .filter((lesson) => lesson.completed).length;
+
           return {
             ...current,
             modules,
-            progress: result.courseProgress ?? current.progress,
-            completedLessons: modules
-              .flatMap((module) => module.lessons)
-              .filter((lesson) => lesson.completed).length,
+            completedLessons,
+            progress: result?.courseProgress ?? current.progress,
           };
         });
 
         toast.success(
-          result.courseCompleted ? "Course completed! 🎉" : "Lesson completed",
+          result?.courseCompleted
+            ? "Course completed! 🎉"
+            : "Lesson completed!",
         );
       } catch (error) {
-        // Auto-completion failures stay quiet; the button still works.
         if (!silent) {
           toast.error(
             error.response?.data?.message || "Could not complete this lesson.",
@@ -317,18 +452,16 @@ export default function LessonPlayer() {
   );
 
   // ----------------------------------------------------------
-  // RENDER STATES
+  // RENDER: LOADING
   // ----------------------------------------------------------
 
-  if (loadingCurriculum || (isStart && curriculum?.resumeLessonId)) {
-    return (
-      <div className="space-y-4">
-        {[...Array(3)].map((_, index) => (
-          <SkeletonCard key={index} />
-        ))}
-      </div>
-    );
+  if (loadingCurriculum || (isStart && curriculum && startLessonId)) {
+    return <LessonPlayerSkeleton />;
   }
+
+  // ----------------------------------------------------------
+  // RENDER: CURRICULUM ERROR
+  // ----------------------------------------------------------
 
   if (curriculumError) {
     return (
@@ -342,23 +475,32 @@ export default function LessonPlayer() {
     );
   }
 
-  if (!curriculum || flatLessons.length === 0 || !curriculum.resumeLessonId) {
+  // ----------------------------------------------------------
+  // RENDER: NO AVAILABLE LESSONS
+  // ----------------------------------------------------------
+
+  if (!curriculum || !firstUnlockedLesson) {
     return (
       <EmptyState
         icon="📚"
         title="No lessons available yet"
-        message="There are no unlocked lessons in this course right now."
+        message="There are no unlocked lessons in this course right now. If you are paying in installments, complete your next payment to unlock additional content."
         action={() => navigate(`/student/courses/${courseId}`)}
         actionLabel="Back to course"
       />
     );
   }
 
-  const lockedModule = activeLesson?.locked
-    ? curriculum.modules.find((module) =>
-        module.lessons.some((lesson) => lesson._id === activeLesson._id),
-      )
-    : null;
+  // ----------------------------------------------------------
+  // LOCKED MODULE
+  // ----------------------------------------------------------
+
+  const lockedModule =
+    activeLesson?.locked || activeLesson?.moduleLocked
+      ? curriculum.modules.find((module) =>
+          (module.lessons || []).some((lesson) => lesson._id === lessonId),
+        )
+      : null;
 
   // ----------------------------------------------------------
   // RENDER
@@ -366,9 +508,14 @@ export default function LessonPlayer() {
 
   return (
     <div className="space-y-5 fi">
+      {/* ---------------------------------------------------- */}
+      {/* HEADER */}
+      {/* ---------------------------------------------------- */}
+
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
           <button
+            type="button"
             onClick={() => navigate(`/student/courses/${courseId}`)}
             className="text-xs text-muted hover:text-text transition"
           >
@@ -376,46 +523,60 @@ export default function LessonPlayer() {
           </button>
 
           <h1 className="dsp text-lg font-bold text-text mt-1 truncate">
-            {curriculum.course?.title}
+            {curriculum.course?.title || "Course lessons"}
           </h1>
         </div>
 
         <div className="w-full sm:w-64">
           <div className="flex items-center justify-between text-xs mb-1.5">
             <span className="text-muted">
-              {curriculum.completedLessons} of {curriculum.totalLessons} lessons
+              {curriculum.completedLessons || 0} of{" "}
+              {curriculum.totalLessons || 0} lessons
             </span>
 
             <span className="font-semibold text-text">
-              {curriculum.progress}%
+              {Number(curriculum.progress || 0)}%
             </span>
           </div>
 
-          <ProgressBar value={curriculum.progress} max={100} height="sm" />
+          <ProgressBar
+            value={Number(curriculum.progress || 0)}
+            max={100}
+            height="sm"
+          />
         </div>
       </div>
 
+      {/* ---------------------------------------------------- */}
+      {/* CONTENT LAYOUT */}
+      {/* ---------------------------------------------------- */}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
-        {/* MAIN */}
+        {/* MAIN CONTENT */}
 
         <div className="lg:col-span-2 space-y-4 min-w-0">
+          {/* LOCKED LESSON */}
+
           {lockedModule ? (
             <div className="bg-surface border border-yellow-500/30 rounded-2xl p-8 text-center">
               <p className="text-3xl mb-2">🔒</p>
 
               <h2 className="dsp text-sm font-bold text-text">
-                {activeLesson.title}
+                {activeLesson?.title || "Locked lesson"}
               </h2>
 
               <p className="text-xs text-muted mt-1">
-                {lockedModule.lockedMessage}
+                {lockedModule.lockedMessage ||
+                  activeLesson?.moduleLockedMessage ||
+                  "This lesson is currently locked."}
               </p>
 
               <button
+                type="button"
                 onClick={() => navigate(`/student/courses/${courseId}`)}
                 className="mt-4 bg-accent hover:bg-accent/90 text-white font-semibold px-5 py-2.5 rounded-xl text-xs transition"
               >
-                Pay next installment
+                View course and payment options
               </button>
             </div>
           ) : loadingLesson ? (
@@ -423,13 +584,29 @@ export default function LessonPlayer() {
           ) : lessonError ? (
             <div className="bg-surface border border-border rounded-2xl p-8 text-center">
               <p className="text-sm text-muted">{lessonError}</p>
+
+              <button
+                type="button"
+                onClick={() => navigate(`/student/courses/${courseId}`)}
+                className="mt-4 text-xs font-semibold text-accent"
+              >
+                Back to course
+              </button>
             </div>
           ) : lessonData ? (
             <>
+              {/* LESSON TITLE */}
+
               <div className="flex items-start justify-between gap-3 flex-wrap">
-                <h2 className="dsp text-xl font-bold text-text">
-                  {lessonData.lesson.title}
-                </h2>
+                <div>
+                  <p className="text-[11px] text-muted mb-1">
+                    {activeLesson?.moduleTitle}
+                  </p>
+
+                  <h2 className="dsp text-xl font-bold text-text">
+                    {lessonData.lesson.title}
+                  </h2>
+                </div>
 
                 {lessonData.completed && (
                   <span className="text-xs font-semibold text-green">
@@ -437,6 +614,8 @@ export default function LessonPlayer() {
                   </span>
                 )}
               </div>
+
+              {/* LESSON CONTENT */}
 
               <LessonContent
                 key={lessonData.lesson._id}
@@ -446,9 +625,12 @@ export default function LessonPlayer() {
                 onWatchedEnough={() => markComplete({ silent: true })}
               />
 
+              {/* LESSON ACTIONS */}
+
               <div className="flex items-center justify-between gap-3 flex-wrap pt-2">
                 {!lessonData.completed ? (
                   <button
+                    type="button"
                     onClick={() => markComplete()}
                     disabled={completing}
                     className="bg-accent hover:bg-accent/90 text-white font-semibold px-5 py-2.5 rounded-xl text-sm transition disabled:opacity-50"
@@ -456,11 +638,14 @@ export default function LessonPlayer() {
                     {completing ? "Saving..." : "Mark as complete"}
                   </button>
                 ) : (
-                  <span />
+                  <span className="text-xs font-semibold text-green">
+                    ✓ Lesson completed
+                  </span>
                 )}
 
                 {nextLesson && (
                   <button
+                    type="button"
                     onClick={() => goToLesson(nextLesson)}
                     className="border border-border text-text hover:border-accent hover:text-accent font-semibold px-5 py-2.5 rounded-xl text-sm transition"
                   >
@@ -469,7 +654,13 @@ export default function LessonPlayer() {
                 )}
               </div>
             </>
-          ) : null}
+          ) : (
+            <div className="bg-surface border border-border rounded-2xl p-8 text-center">
+              <p className="text-sm text-muted">
+                Select a lesson from the curriculum to begin.
+              </p>
+            </div>
+          )}
         </div>
 
         {/* SIDEBAR */}
@@ -481,7 +672,7 @@ export default function LessonPlayer() {
             onSelect={goToLesson}
           />
 
-          <LiveClassesPanel liveClasses={curriculum.liveClasses} />
+          <LiveClassesPanel liveClasses={curriculum.liveClasses || []} />
         </aside>
       </div>
     </div>

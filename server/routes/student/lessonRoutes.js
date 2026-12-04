@@ -18,6 +18,10 @@ import isStudent from "../../middlewares/auth/isStudent.js";
 
 const router = express.Router();
 
+// ============================================================
+// AUTHENTICATION
+// ============================================================
+
 // All routes require an authenticated student.
 router.use(authenticate, isStudent);
 
@@ -25,30 +29,30 @@ router.use(authenticate, isStudent);
 // COURSE CURRICULUM
 // ============================================================
 
-// Retrieve the enrolled student's accessible course curriculum.
+// GET /api/student/lessons/:courseId/curriculum
 router.get("/:courseId/curriculum", getCurriculum);
+
+// ============================================================
+// PROTECTED MEDIA
+// ============================================================
+
+// GET /api/student/lessons/resources/:id/download
+router.get("/resources/:id/download", downloadResource);
+
+// GET /api/student/lessons/:id/video
+router.get("/:id/video", getLessonVideo);
 
 // ============================================================
 // LESSON ROUTES
 // ============================================================
 
-// Retrieve an individual lesson.
+// GET /api/student/lessons/:id
 router.get("/:id", getLesson);
 
-// Mark a lesson as completed.
+// POST /api/student/lessons/:id/complete
 router.post("/:id/complete", completeLesson);
 
-// Update lesson watch/progress information.
+// POST /api/student/lessons/:id/progress
 router.post("/:id/progress", updateProgress);
-
-// ============================================================
-// PROTECTED MEDIA ROUTES
-// ============================================================
-
-// Generate an authorized temporary video URL.
-router.get("/:id/video", getLessonVideo);
-
-// Generate an authorized temporary resource download URL.
-router.get("/resources/:id/download", downloadResource);
 
 export default router;

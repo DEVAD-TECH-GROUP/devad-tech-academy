@@ -185,7 +185,7 @@ function CardShell({ children }) {
 // ENROLLED CARD
 // ------------------------------------------------------------
 
-function EnrolledCard({ course, enrollment, onOpen }) {
+function EnrolledCard({ course, enrollment, onOpen, onLearn }) {
   const progress = Number(enrollment?.progress || 0);
   const access = enrollment?.courseAccess || {};
   const plan = enrollment?.installmentPlan;
@@ -229,6 +229,7 @@ function EnrolledCard({ course, enrollment, onOpen }) {
             <div className="bg-background rounded-xl p-3 space-y-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-muted">Installments paid</span>
+
                 <span className="font-semibold text-text">
                   {paidInstallments} / {totalInstallments}
                 </span>
@@ -242,6 +243,7 @@ function EnrolledCard({ course, enrollment, onOpen }) {
 
               <div className="flex justify-between text-xs">
                 <span className="text-muted">Remaining balance</span>
+
                 <span className="font-semibold text-text">
                   {formatNaira(remaining)}
                 </span>
@@ -252,6 +254,7 @@ function EnrolledCard({ course, enrollment, onOpen }) {
           {access.totalStages > 0 && !hasFullAccess && (
             <div className="flex items-center justify-between text-xs">
               <span className="text-muted">Stages unlocked</span>
+
               <span className="font-semibold text-text">
                 {access.unlockedStages || 0} / {access.totalStages}
               </span>
@@ -261,19 +264,24 @@ function EnrolledCard({ course, enrollment, onOpen }) {
           <div>
             <div className="flex items-center justify-between text-xs mb-2">
               <span className="text-muted">Learning progress</span>
+
               <span className="font-semibold text-text">{progress}%</span>
             </div>
 
             <ProgressBar value={progress} max={100} height="sm" />
           </div>
 
+          {/* START / CONTINUE LEARNING */}
+
           <button
             type="button"
-            onClick={onOpen}
+            onClick={onLearn}
             className="w-full py-2.5 rounded-xl text-xs font-semibold transition bg-accent text-white hover:bg-accent/90"
           >
             {progress > 0 ? "Continue Learning" : "Start Learning"}
           </button>
+
+          {/* NEXT INSTALLMENT */}
 
           {needsNextPayment && (
             <button
@@ -302,6 +310,7 @@ function PendingCard({ course, enrollment, payment, onOpen }) {
   const mode = getPendingMode(payment, enrollment);
 
   const originalCoursePrice = getOriginalCoursePrice(payment, enrollment);
+
   const currentCoursePrice = getEffectivePrice(course);
 
   const priceChanged = hasDifferentPrice(
@@ -324,6 +333,7 @@ function PendingCard({ course, enrollment, payment, onOpen }) {
         <div className="bg-yellow-500/10 border border-yellow-500/20 rounded-xl p-3 mb-3">
           <div className="flex items-center gap-2">
             <span className="w-2 h-2 rounded-full bg-yellow-500" />
+
             <p className="text-xs font-semibold text-text">
               Payment not completed
             </p>
@@ -358,6 +368,7 @@ function PendingCard({ course, enrollment, payment, onOpen }) {
           {isInstallment && (
             <div className="border-t border-border pt-2 flex items-center justify-between text-xs">
               <span className="text-muted">Payment plan</span>
+
               <span className="font-semibold text-text">
                 {installmentNumber && totalInstallments
                   ? `Installment ${installmentNumber} of ${totalInstallments}`
@@ -378,6 +389,7 @@ function PendingCard({ course, enrollment, payment, onOpen }) {
                 <span className="text-muted">
                   Price when you started checkout
                 </span>
+
                 <span className="font-semibold text-text">
                   {formatNaira(originalCoursePrice)}
                 </span>
@@ -385,6 +397,7 @@ function PendingCard({ course, enrollment, payment, onOpen }) {
 
               <div className="flex justify-between items-center gap-2 text-xs">
                 <span className="text-muted">Current advertised price</span>
+
                 <span className="font-semibold text-text">
                   {formatNaira(currentCoursePrice)}
                 </span>
@@ -534,7 +547,9 @@ export default function MyCourses() {
       setLoadingBrowse(true);
 
       try {
-        const response = await browseCourses({ search: search.trim() });
+        const response = await browseCourses({
+          search: search.trim(),
+        });
 
         if (mounted) {
           setBrowseItems(normalizeCourses(getResponseData(response)));
@@ -582,14 +597,26 @@ export default function MyCourses() {
         isPendingEnrollment(enrollment, course) ||
         payment?.status === "pending"
       ) {
-        // Keep the original item so the pending card can access all
-        // payment details returned by the existing API response.
-        unpaid.push({ item, course, enrollment, payment });
+        // Keep the original item so the pending card can access
+        // all payment details returned by the existing API response.
+        unpaid.push({
+          item,
+          course,
+          enrollment,
+          payment,
+        });
       }
     });
 
-    return { enrolled: paid, pending: unpaid };
+    return {
+      enrolled: paid,
+      pending: unpaid,
+    };
   }, [enrolledItems]);
+
+  // ----------------------------------------------------------
+  // COURSE STATUS
+  // ----------------------------------------------------------
 
   const statusByCourse = useMemo(() => {
     const map = {};
@@ -635,10 +662,19 @@ export default function MyCourses() {
   // NAVIGATION
   // ----------------------------------------------------------
 
+  // Open course details.
   const openCourse = (course) => {
-    if (course?._id) {
-      navigate(`/student/courses/${course._id}`);
-    }
+    if (!course?._id) return;
+
+    navigate(`/student/courses/${course._id}`);
+  };
+
+  // Open LessonPlayer and let it choose the resume or first
+  // unlocked lesson.
+  const startLearning = (course) => {
+    if (!course?._id) return;
+
+    navigate(`/student/courses/${course._id}/lesson/start`);
   };
 
   const goBrowse = () => {
@@ -661,6 +697,10 @@ export default function MyCourses() {
   );
 
   const renderContent = () => {
+    // --------------------------------------------------------
+    // ENROLLED TAB
+    // --------------------------------------------------------
+
     if (tab === "enrolled") {
       if (loadingEnrolled) return renderSkeletons();
 
@@ -707,12 +747,17 @@ export default function MyCourses() {
                 course={course}
                 enrollment={enrollment}
                 onOpen={() => openCourse(course)}
+                onLearn={() => startLearning(course)}
               />
             ))}
           </div>
         </div>
       );
     }
+
+    // --------------------------------------------------------
+    // PENDING TAB
+    // --------------------------------------------------------
 
     if (tab === "pending") {
       if (loadingEnrolled) return renderSkeletons();
@@ -754,6 +799,10 @@ export default function MyCourses() {
         </div>
       );
     }
+
+    // --------------------------------------------------------
+    // BROWSE TAB
+    // --------------------------------------------------------
 
     if (loadingBrowse) return renderSkeletons();
 
