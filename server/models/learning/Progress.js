@@ -40,9 +40,7 @@ const progressSchema = new mongoose.Schema(
     },
 
     // ── Video progress ────────────────────────────────
-    // These values must be calculated and updated by
-    // the backend, not accepted as cumulative totals
-    // from the browser.
+    // Cumulative values are calculated by the backend.
 
     watchedDuration: {
       type: Number,
@@ -74,9 +72,22 @@ const progressSchema = new mongoose.Schema(
       default: null,
     },
 
+    // State reported by the previous heartbeat.
+    // Used to decide whether the preceding interval
+    // qualifies for watched-time accumulation.
+
+    videoWasPlaying: {
+      type: Boolean,
+      default: false,
+    },
+
+    videoWasVisible: {
+      type: Boolean,
+      default: false,
+    },
+
     // ── Reading progress ──────────────────────────────
-    // Active reading time is accumulated by the server
-    // from successive valid heartbeat requests.
+    // Active reading time is accumulated by the backend.
 
     readingActiveSeconds: {
       type: Number,
@@ -97,6 +108,18 @@ const progressSchema = new mongoose.Schema(
     },
 
     readingReachedEnd: {
+      type: Boolean,
+      default: false,
+    },
+
+    // State reported by the previous reading heartbeat.
+
+    readingWasActive: {
+      type: Boolean,
+      default: false,
+    },
+
+    readingWasVisible: {
       type: Boolean,
       default: false,
     },
@@ -124,6 +147,7 @@ const progressSchema = new mongoose.Schema(
 );
 
 // ── Indexes ───────────────────────────────────────────
+
 progressSchema.index(
   { student: 1, lesson: 1 },
   { unique: true }

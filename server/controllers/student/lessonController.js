@@ -17,7 +17,7 @@ import sendResponse from "../../utils/sendResponse.js";
 import asyncHandler from "../../middlewares/error/asyncHandler.js";
 
 import { calculateCourseProgress } from "../../utils/calculateStats.js";
-import { XP_POINTS } from "../../utils/constants.js";
+import { XP_POINTS, LESSON_TYPES } from "../../utils/constants.js";
 
 import {
   checkStudentLessonAccess,
@@ -32,14 +32,8 @@ import recordLearningActivity from "../../utils/recordLearningActivity.js";
 const VIDEO_COMPLETION_THRESHOLD = 90;
 const READING_END_THRESHOLD = 95;
 
-// A heartbeat should normally arrive every 10–15 seconds.
-// We allow some network delay, but do not credit long gaps.
 const MAX_HEARTBEAT_INTERVAL_SECONDS = 30;
 
-// Reading estimate: 200 words per minute.
-// Keep a minimum to prevent extremely short lessons from
-// being completed immediately, and a maximum to avoid
-// unreasonable requirements for very long content.
 const READING_WORDS_PER_MINUTE = 200;
 const MIN_READING_SECONDS = 30;
 const MAX_READING_SECONDS = 600;
@@ -67,6 +61,9 @@ const sameId = (first, second) => {
   );
 };
 
+const roundSeconds = (value) =>
+  Math.round(value * 100) / 100;
+
 const getVideoDurationInSeconds = (lesson) => {
   const durationInMinutes = Number(
     lesson?.video?.duration || 0
@@ -91,15 +88,12 @@ const getSnapshotModule = (enrollment, moduleId) => {
   );
 };
 
-const roundSeconds = (value) =>
-  Math.round(value * 100) / 100;
-
 // ============================================================
-// READING REQUIREMENT
+// READING REQUIREMENTS
 // ============================================================
 
-// Count words from the actual stored lesson content.
-// The browser is never allowed to submit its own word count.
+// The backend calculates the word count from stored lesson
+// content. The browser cannot submit its own word count.
 
 const stripHtml = (value = "") =>
   String(value)
@@ -158,26 +152,35 @@ const getReadingRequirements = (lesson) => {
 // ============================================================
 
 const getLessonCompletionType = (lesson) => {
-  const type = String(lesson?.type || "")
-    .trim()
-    .toLowerCase();
-
-  const hasUploadedVideo =
-    Boolean(lesson?.video?.public_id);
-
-  const isVideoType =
-    type.includes("video");
-
-  const isLiveType =
-    type.includes("live");
-
-  if (hasUploadedVideo || isVideoType || isLiveType) {
-    return "video";
+  if (!lesson) {
+    return "unavailable";
   }
 
-  // Text, quiz instructions, assignment instructions,
-  // and other non-video lesson content use reading progress.
-  return "reading";
+  const hasRecording = Boolean(
+    lesson.video?.public_id &&
+    lesson.video?.url &&
+    Number(lesson.video?.duration) > 0
+  );
+
+  switch (lesson.type) {
+    case LESSON_TYPES.VIDEO:
+      return hasRecording
+        ? "video"
+        : "unavailable";
+
+    case LESSON_TYPES.LIVE:
+      return hasRecording
+        ? "video"
+        : "live_attendance";
+
+    case LESSON_TYPES.TEXT:
+    case LESSON_TYPES.QUIZ:
+    case LESSON_TYPES.ASSIGNMENT:
+      return "reading";
+
+    default:
+      return "unavailable";
+  }
 };
 
 // ============================================================
@@ -190,6 +193,30 @@ const getCompletionRequirements = (
 ) => {
   const completionType =
     getLessonCompletionType(lesson);
+
+  // An unavailable lesson cannot be completed through
+  // either video watching or reading.
+
+  if (completionType === "unavailable") {
+    return {
+      type: "unavailable",
+      canComplete: false,
+      reason:
+        "This lesson has no playable recording or supported completion method.",
+    };
+  }
+
+  // An unrecorded live class requires a separate attendance
+  // verification workflow. Reading cannot complete it.
+
+  if (completionType === "live_attendance") {
+    return {
+      type: "live_attendance",
+      canComplete: false,
+      reason:
+        "Attend the live class to complete this lesson. Attendance tracking is not yet connected.",
+    };
+  }
 
   if (completionType === "video") {
     const totalDuration =
@@ -222,6 +249,8 @@ const getCompletionRequirements = (
           VIDEO_COMPLETION_THRESHOLD,
     };
   }
+
+  // Only text-based lesson types reach this branch.
 
   const reading = getReadingRequirements(lesson);
 
@@ -345,7 +374,8 @@ const getEnrollmentAccessState = (enrollment) => {
         canAccessCourse: false,
         hasFullAccess: false,
         unlockedStages: 0,
-        reason: "Complete your course payment to continue",
+        reason:
+          "Complete your course payment to continue",
       };
     }
 
@@ -385,7 +415,8 @@ const getEnrollmentAccessState = (enrollment) => {
         canAccessCourse: false,
         hasFullAccess: false,
         unlockedStages: 0,
-        reason: "No course access stage has been unlocked",
+        reason:
+          "No course access stage has been unlocked",
       };
     }
 
@@ -481,14 +512,16 @@ const getModuleAccess = ({
 // ============================================================
 
 const sanitizeLesson = (lesson) => {
-  const data = lesson.toObject
+  const data = lesson?.toObject
     ? lesson.toObject()
     : { ...lesson };
 
   if (data.video) {
-    // This is safe metadata for the student interface.
     data.video.isAvailable =
       Boolean(data.video.public_id);
+
+    // Protected media must only be delivered through
+    // the authenticated student media endpoint.
 
     delete data.video.url;
     delete data.video.public_id;
@@ -501,7 +534,7 @@ const sanitizeLesson = (lesson) => {
 };
 
 const sanitizeResource = (resource) => {
-  const data = resource.toObject
+  const data = resource?.toObject
     ? resource.toObject()
     : { ...resource };
 
@@ -546,8 +579,6 @@ const getOrCreateProgress = async ({
 
     return progress;
   } catch (error) {
-    // The unique student + lesson index protects against
-    // simultaneous first requests creating duplicate records.
     if (error?.code === 11000) {
       return Progress.findOne({
         student: studentId,
@@ -713,13 +744,15 @@ export const getCurriculum = asyncHandler(
             completedInModule += 1;
           }
 
+          // Return requirements even before the student
+          // starts the lesson. This allows the frontend
+          // to identify its completion method.
+
           const completionRequirements =
-            progress
-              ? getCompletionRequirements(
-                  lesson,
-                  progress
-                )
-              : null;
+            getCompletionRequirements(
+              lesson,
+              progress
+            );
 
           return {
             _id: lesson._id,
@@ -767,7 +800,19 @@ export const getCurriculum = asyncHandler(
 
                   completionRequirements,
                 }
-              : null,
+              : {
+                  watchedDuration: 0,
+                  totalDuration:
+                    getVideoDurationInSeconds(lesson),
+                  watchedPercentage: 0,
+                  lastPosition: 0,
+                  readingActiveSeconds: 0,
+                  readingMaxScrollPercent: 0,
+                  readingReachedEnd: false,
+                  isCompleted: false,
+                  completedAt: null,
+                  completionRequirements,
+                },
           };
         }
       );
@@ -865,11 +910,26 @@ export const getCurriculum = asyncHandler(
         );
 
         if (nextLesson) {
-          resumeLesson = nextLesson;
+          const originalLesson = lessons.find(
+            (item) =>
+              sameId(item._id, nextLesson._id)
+          );
+
+          if (originalLesson) {
+            resumeLesson = originalLesson;
+          }
+
           break;
         }
       }
     }
+
+    // Never return a raw Lesson document here.
+    // It contains protected video metadata.
+
+    const safeResumeLesson = resumeLesson
+      ? sanitizeLesson(resumeLesson)
+      : null;
 
     const liveClasses =
       enrollment && accessState.canAccessCourse
@@ -944,7 +1004,7 @@ export const getCurriculum = asyncHandler(
             courseProgress,
         },
 
-        resumeLesson,
+        resumeLesson: safeResumeLesson,
         curriculum,
         liveClasses,
       }
@@ -1016,6 +1076,10 @@ export const getLesson = asyncHandler(
             readingActiveSeconds: 0,
             readingMaxScrollPercent: 0,
             readingReachedEnd: false,
+            videoWasPlaying: false,
+            videoWasVisible: false,
+            readingWasActive: false,
+            readingWasVisible: false,
           },
 
           $inc: {
@@ -1054,12 +1118,10 @@ export const getLesson = asyncHandler(
     );
 
     const completionRequirements =
-      progress
-        ? getCompletionRequirements(
-            lesson,
-            progress
-          )
-        : null;
+      getCompletionRequirements(
+        lesson,
+        progress
+      );
 
     return sendResponse(
       res,
@@ -1155,6 +1217,25 @@ export const completeLesson = asyncHandler(
         existingProgress
       );
 
+    // Never allow an unrecorded live lesson or unavailable
+    // lesson to use the reading completion pathway.
+
+    if (requirements.type === "unavailable") {
+      return sendResponse(
+        res,
+        409,
+        requirements.reason
+      );
+    }
+
+    if (requirements.type === "live_attendance") {
+      return sendResponse(
+        res,
+        409,
+        requirements.reason
+      );
+    }
+
     if (requirements.type === "video") {
       if (requirements.totalDuration <= 0) {
         return sendResponse(
@@ -1174,14 +1255,22 @@ export const completeLesson = asyncHandler(
           }
         );
       }
-    } else if (!requirements.canComplete) {
+    } else if (requirements.type === "reading") {
+      if (!requirements.canComplete) {
+        return sendResponse(
+          res,
+          403,
+          "Continue reading until you reach the end and meet the minimum reading time",
+          {
+            completionRequirements: requirements,
+          }
+        );
+      }
+    } else {
       return sendResponse(
         res,
-        403,
-        "Continue reading until you reach the end and meet the minimum reading time",
-        {
-          completionRequirements: requirements,
-        }
+        409,
+        "This lesson does not have a supported completion method"
       );
     }
 
@@ -1214,8 +1303,6 @@ export const completeLesson = asyncHandler(
       }
     );
 
-    // If another request completed the lesson at the same time,
-    // reload the existing progress instead of failing.
     const finalProgress =
       progress ||
       await Progress.findById(existingProgress._id);
@@ -1287,19 +1374,30 @@ export const completeLesson = asyncHandler(
       );
     }
 
-    const totalLessons =
-      await Lesson.countDocuments({
-        course: course._id,
-        isPublished: true,
-      });
+    // Match the curriculum: only published lessons
+    // inside published modules count toward completion.
+
+    const publishedModules = await Module.find({
+      course: course._id,
+      isPublished: true,
+    }).select("_id");
+
+    const publishedModuleIds =
+      publishedModules.map((item) => item._id);
 
     const publishedLessonIds =
-      totalLessons > 0
+      publishedModuleIds.length > 0
         ? await Lesson.find({
             course: course._id,
+            module: {
+              $in: publishedModuleIds,
+            },
             isPublished: true,
           }).distinct("_id")
         : [];
+
+    const totalLessons =
+      publishedLessonIds.length;
 
     const publishedLessonIdSet = new Set(
       publishedLessonIds.map(
@@ -1335,6 +1433,9 @@ export const completeLesson = asyncHandler(
     // --------------------------------------------------------
     // LESSON XP AND STUDENT COUNTERS
     // --------------------------------------------------------
+
+    // Only the request that successfully adds this lesson
+    // to completedLessons awards lesson XP.
 
     if (updatedEnrollment) {
       const lessonXP =
@@ -1460,9 +1561,8 @@ export const completeLesson = asyncHandler(
 // UPDATE LESSON PROGRESS
 // ============================================================
 
-// Request contract:
+// Video request:
 //
-// Video:
 // {
 //   activityType: "video",
 //   currentTime: 35,
@@ -1470,7 +1570,8 @@ export const completeLesson = asyncHandler(
 //   isVisible: true
 // }
 //
-// Reading:
+// Reading request:
+//
 // {
 //   activityType: "reading",
 //   scrollPercent: 45,
@@ -1478,9 +1579,8 @@ export const completeLesson = asyncHandler(
 //   isVisible: true
 // }
 //
-// IMPORTANT:
-// The browser must never submit watchedDuration,
-// watchedPercentage, readingActiveSeconds, or a word count.
+// The browser must NEVER submit cumulative watched time,
+// watched percentage, reading seconds, or word count.
 
 export const updateProgress = asyncHandler(
   async (req, res) => {
@@ -1518,6 +1618,28 @@ export const updateProgress = asyncHandler(
 
     const lesson = access.lesson;
 
+    const expectedType =
+      getLessonCompletionType(lesson);
+
+    // These lesson types must not accept video or reading
+    // heartbeat requests.
+
+    if (expectedType === "unavailable") {
+      return sendResponse(
+        res,
+        409,
+        "This lesson has no supported progress-tracking method"
+      );
+    }
+
+    if (expectedType === "live_attendance") {
+      return sendResponse(
+        res,
+        409,
+        "This live lesson requires attendance tracking. Reading or video progress cannot complete it."
+      );
+    }
+
     const activityType = String(
       req.body?.activityType || ""
     ).toLowerCase();
@@ -1529,9 +1651,6 @@ export const updateProgress = asyncHandler(
         "Invalid progress activity type"
       );
     }
-
-    const expectedType =
-      getLessonCompletionType(lesson);
 
     if (activityType !== expectedType) {
       return sendResponse(
@@ -1554,6 +1673,24 @@ export const updateProgress = asyncHandler(
         res,
         500,
         "Unable to initialize lesson progress"
+      );
+    }
+
+    // Do not continue accumulating progress after completion.
+
+    if (progress.isCompleted) {
+      return sendResponse(
+        res,
+        200,
+        "This lesson has already been completed",
+        {
+          progress,
+          completionRequirements:
+            getCompletionRequirements(
+              lesson,
+              progress
+            ),
+        }
       );
     }
 
@@ -1607,9 +1744,19 @@ export const updateProgress = asyncHandler(
         progress.lastPosition || 0
       );
 
+      // IMPORTANT:
+      // Credit the interval using the activity state
+      // saved by the PREVIOUS heartbeat, not the incoming
+      // state. This captures the interval before a pause
+      // or visibility-change event.
+
+      const wasPreviouslyActive =
+        progress.videoWasPlaying === true &&
+        progress.videoWasVisible === true;
+
       let creditedSeconds = 0;
 
-      if (previousHeartbeat) {
+      if (previousHeartbeat && wasPreviouslyActive) {
         const elapsedSeconds =
           (now.getTime() -
             new Date(previousHeartbeat).getTime()) /
@@ -1618,25 +1765,18 @@ export const updateProgress = asyncHandler(
         const positionDelta =
           safeCurrentTime - previousPosition;
 
-        // Only credit a normal heartbeat interval.
-        // A long pause or disconnected tab earns no
-        // accumulated time for the missing interval.
         const validInterval =
           elapsedSeconds > 0 &&
           elapsedSeconds <=
             MAX_HEARTBEAT_INTERVAL_SECONDS;
 
-        // The playback position must move forward.
-        // Large jumps are treated as seeking, not watching.
         const validPlaybackMovement =
           positionDelta > 0 &&
           positionDelta <= elapsedSeconds + 2;
 
         if (
           validInterval &&
-          validPlaybackMovement &&
-          isPlaying &&
-          isVisible
+          validPlaybackMovement
         ) {
           creditedSeconds = Math.min(
             positionDelta,
@@ -1666,11 +1806,14 @@ export const updateProgress = asyncHandler(
             )
           : 0;
 
-      // Compare the previous heartbeat timestamp in the
-      // update filter. This prevents two concurrent requests
-      // from crediting the same elapsed interval twice.
+      // Compare the previous heartbeat timestamp.
+      // Only one concurrent request can claim this interval.
+
       const heartbeatFilter = {
         _id: progress._id,
+        isCompleted: {
+          $ne: true,
+        },
         videoLastHeartbeatAt:
           previousHeartbeat,
       };
@@ -1685,6 +1828,11 @@ export const updateProgress = asyncHandler(
             lastAccessedAt: now,
             enrollment: access.enrollment._id,
             course: lesson.course,
+
+            // Save the incoming state for the NEXT interval.
+
+            videoWasPlaying: isPlaying,
+            videoWasVisible: isVisible,
           },
 
           $inc: {
@@ -1698,8 +1846,6 @@ export const updateProgress = asyncHandler(
         }
       );
 
-      // Another concurrent heartbeat may have updated this
-      // progress record first. Do not retry the same interval.
       const latestProgress =
         await Progress.findById(progress._id);
 
@@ -1774,9 +1920,16 @@ export const updateProgress = asyncHandler(
     const previousHeartbeat =
       progress.readingLastHeartbeatAt || null;
 
+    // Use the PREVIOUS reading activity state when
+    // deciding whether to credit the elapsed interval.
+
+    const wasPreviouslyActive =
+      progress.readingWasActive === true &&
+      progress.readingWasVisible === true;
+
     let creditedSeconds = 0;
 
-    if (previousHeartbeat) {
+    if (previousHeartbeat && wasPreviouslyActive) {
       const elapsedSeconds =
         (now.getTime() -
           new Date(previousHeartbeat).getTime()) /
@@ -1787,11 +1940,7 @@ export const updateProgress = asyncHandler(
         elapsedSeconds <=
           MAX_HEARTBEAT_INTERVAL_SECONDS;
 
-      if (
-        validInterval &&
-        isActive &&
-        isVisible
-      ) {
+      if (validInterval) {
         creditedSeconds = Math.min(
           elapsedSeconds,
           MAX_HEARTBEAT_INTERVAL_SECONDS
@@ -1803,54 +1952,52 @@ export const updateProgress = asyncHandler(
       Math.max(0, creditedSeconds)
     );
 
-    const reachedEnd =
+    const readingReachedEnd =
       safeScrollPercent >=
       READING_END_THRESHOLD;
 
     const readingFilter = {
       _id: progress._id,
+      isCompleted: {
+        $ne: true,
+      },
       readingLastHeartbeatAt:
         previousHeartbeat,
     };
 
+    const readingUpdate = {
+      $set: {
+        readingLastHeartbeatAt: now,
+        lastAccessedAt: now,
+        enrollment: access.enrollment._id,
+        course: lesson.course,
+
+        // Save the incoming state for the NEXT interval.
+
+        readingWasActive: isActive,
+        readingWasVisible: isVisible,
+      },
+
+      $inc: {
+        readingActiveSeconds:
+          creditedSeconds,
+      },
+
+      $max: {
+        readingMaxScrollPercent:
+          safeScrollPercent,
+      },
+    };
+
+    if (readingReachedEnd) {
+      readingUpdate.$set.readingReachedEnd = true;
+    }
+
     const readingUpdateResult =
       await Progress.updateOne(
         readingFilter,
-        {
-          $set: {
-            readingLastHeartbeatAt: now,
-            lastAccessedAt: now,
-            enrollment: access.enrollment._id,
-            course: lesson.course,
-          },
-
-          $inc: {
-            readingActiveSeconds:
-              creditedSeconds,
-          },
-
-          $max: {
-            readingMaxScrollPercent:
-              safeScrollPercent,
-          },
-        }
+        readingUpdate
       );
-
-    if (reachedEnd) {
-      await Progress.updateOne(
-        {
-          _id: progress._id,
-          readingMaxScrollPercent: {
-            $gte: READING_END_THRESHOLD,
-          },
-        },
-        {
-          $set: {
-            readingReachedEnd: true,
-          },
-        }
-      );
-    }
 
     const latestProgress =
       await Progress.findById(progress._id);
