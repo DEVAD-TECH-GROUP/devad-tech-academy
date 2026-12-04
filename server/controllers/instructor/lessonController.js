@@ -50,15 +50,8 @@ const getFileFormat = (file) => {
 /**
  * Retrieves actual video duration from Cloudinary.
  *
- * IMPORTANT:
- * media_metadata: true is required to retrieve
- * detailed video metadata, including duration.
- *
- * Cloudinary duration is returned in seconds.
+ * Cloudinary returns duration in seconds.
  * Lesson.video.duration is stored in minutes.
- *
- * Example:
- * 5 seconds / 60 = 0.083333 minutes.
  */
 
 const getCloudinaryVideoDuration = async (publicId) => {
@@ -556,6 +549,8 @@ export const updateLesson = asyncHandler(async (req, res) => {
       ...(lesson.video?.toObject?.() || lesson.video || {}),
       duration: Number(duration),
     };
+
+    lesson.markModified("video");
   }
 
   await lesson.save();
@@ -682,7 +677,9 @@ export const deleteLesson = asyncHandler(async (req, res) => {
 export const uploadVideo = asyncHandler(async (req, res) => {
   const { id } = req.params;
 
-  console.log("\n========== INSTRUCTOR VIDEO UPLOAD CONTROLLER ==========");
+  console.log(
+    "\n========== INSTRUCTOR VIDEO UPLOAD CONTROLLER =========="
+  );
 
   console.log({
     lessonId: id,
@@ -713,9 +710,6 @@ export const uploadVideo = asyncHandler(async (req, res) => {
 
   const { lesson } = result;
 
-  // multer-storage-cloudinary returns filename and path
-  // in this project's current upload configuration.
-
   const publicId = getUploadedPublicId(req.file);
   const videoUrl = getUploadedFileUrl(req.file);
   const uploadedFormat = getFileFormat(req.file);
@@ -745,12 +739,18 @@ export const uploadVideo = asyncHandler(async (req, res) => {
     );
   }
 
+  // ----------------------------------------------------------
+  // VERIFY CLOUDINARY VIDEO METADATA
+  // ----------------------------------------------------------
+
   let videoMetadata;
 
   try {
     videoMetadata = await getCloudinaryVideoDuration(publicId);
   } catch (error) {
-    console.error("\n========== CLOUDINARY VIDEO METADATA ERROR ==========");
+    console.error(
+      "\n========== CLOUDINARY VIDEO METADATA ERROR =========="
+    );
 
     console.error({
       message: error.message,
@@ -777,48 +777,120 @@ export const uploadVideo = asyncHandler(async (req, res) => {
   const finalFormat =
     cloudinaryFormat || uploadedFormat || "mp4";
 
-  // IMPORTANT:
-  // Store durationMinutes as a NUMBER.
-  // Do not store the videoMetadata object here.
+  // ----------------------------------------------------------
+  // SAVE VIDEO METADATA EXPLICITLY
+  // ----------------------------------------------------------
 
-  lesson.video = {
-    public_id: publicId,
-    url: videoUrl,
-    format: finalFormat,
-    duration: durationMinutes,
-    thumbnail: req.body.thumbnail || null,
-    deliveryType: "authenticated",
-    resourceType: "video",
-  };
+  lesson.set("video.public_id", publicId);
+  lesson.set("video.url", videoUrl);
+  lesson.set("video.format", finalFormat);
+  lesson.set("video.duration", Number(durationMinutes));
+  lesson.set("video.thumbnail", req.body.thumbnail || null);
+  lesson.set("video.deliveryType", "authenticated");
+  lesson.set("video.resourceType", "video");
+
+  lesson.markModified("video");
+
+  console.log(
+    "\n========== VIDEO BEFORE MONGODB SAVE =========="
+  );
+
+  console.dir(
+    {
+      lessonId: String(lesson._id),
+      video: lesson.video?.toObject?.() || lesson.video,
+      isModified: lesson.isModified("video"),
+      durationIsModified: lesson.isModified("video.duration"),
+    },
+    { depth: 5 }
+  );
 
   await lesson.save();
 
-  console.log("\n========== VIDEO SAVED TO LESSON ==========");
+  // ----------------------------------------------------------
+  // READ BACK ACTUAL MONGODB VALUE
+  // ----------------------------------------------------------
+
+  const savedLesson = await Lesson.findById(lesson._id)
+    .select(
+      "video.public_id video.url video.format video.duration video.thumbnail video.deliveryType video.resourceType"
+    )
+    .lean();
+
+  console.log(
+    "\n========== VIDEO DATABASE PERSISTENCE CHECK =========="
+  );
+
+  console.dir(
+    {
+      lessonId: String(lesson._id),
+      expectedDurationMinutes: durationMinutes,
+      expectedDurationSeconds: durationSeconds,
+      savedVideo: savedLesson?.video,
+      durationMatches:
+        Number(savedLesson?.video?.duration) ===
+        Number(durationMinutes),
+    },
+    { depth: 5 }
+  );
+
+  // ----------------------------------------------------------
+  // DO NOT REPORT SUCCESS IF DATABASE VERIFICATION FAILS
+  // ----------------------------------------------------------
+
+  if (
+    !savedLesson ||
+    savedLesson.video?.public_id !== publicId ||
+    !Number.isFinite(Number(savedLesson.video?.duration)) ||
+    Number(savedLesson.video.duration) <= 0
+  ) {
+    throw new Error(
+      "Video metadata was uploaded but its duration was not correctly persisted in MongoDB."
+    );
+  }
+
+  if (
+    Number(savedLesson.video.duration) !==
+    Number(durationMinutes)
+  ) {
+    throw new Error(
+      `Video duration mismatch. Expected ${durationMinutes} minutes, but MongoDB returned ${savedLesson.video.duration}.`
+    );
+  }
+
+  console.log(
+    "\n========== VIDEO UPLOAD AND DATABASE VERIFICATION SUCCESS =========="
+  );
 
   console.log({
-    lessonId: lesson._id,
-    publicId,
-    format: finalFormat,
-    durationSeconds,
-    durationMinutes,
-    deliveryType: "authenticated",
-    resourceType: "video",
+    lessonId: String(savedLesson._id),
+    publicId: savedLesson.video.public_id,
+    format: savedLesson.video.format,
+    durationMinutes: savedLesson.video.duration,
+    durationSeconds: Number(savedLesson.video.duration) * 60,
+    deliveryType: savedLesson.video.deliveryType,
+    resourceType: savedLesson.video.resourceType,
   });
+
+  // ----------------------------------------------------------
+  // RETURN VERIFIED DATABASE VALUES
+  // ----------------------------------------------------------
 
   return sendResponse(
     res,
     200,
     "Video uploaded and metadata verified successfully",
     {
-      lessonId: lesson._id,
+      lessonId: savedLesson._id,
 
       video: {
-        public_id: publicId,
-        format: finalFormat,
-        duration: durationMinutes,
-        durationSeconds,
-        deliveryType: "authenticated",
-        resourceType: "video",
+        public_id: savedLesson.video.public_id,
+        format: savedLesson.video.format,
+        duration: savedLesson.video.duration,
+        durationSeconds:
+          Number(savedLesson.video.duration) * 60,
+        deliveryType: savedLesson.video.deliveryType,
+        resourceType: savedLesson.video.resourceType,
         isAvailable: true,
         uploaded: true,
       },

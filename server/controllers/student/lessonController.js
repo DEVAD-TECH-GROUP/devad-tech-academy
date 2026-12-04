@@ -1,4 +1,3 @@
-
 import mongoose from "mongoose";
 import cloudinary from "../../config/cloudinary.js";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
@@ -72,11 +71,11 @@ const sameId = (first, second) => {
 };
 
 const roundSeconds = (value) =>
-  Math.round(value * 100) / 100;
+  Math.round(Number(value) * 100) / 100;
 
 const getVideoDurationInSeconds = (lesson) => {
   const durationInMinutes = Number(
-    lesson?.video?.duration || 0
+    lesson?.video?.duration
   );
 
   if (
@@ -86,7 +85,9 @@ const getVideoDurationInSeconds = (lesson) => {
     return 0;
   }
 
-  return Math.round(durationInMinutes * 60);
+  // Lesson.video.duration is stored in minutes.
+  // Preserve fractional seconds for accurate video tracking.
+  return roundSeconds(durationInMinutes * 60);
 };
 
 const getSnapshotModule = (enrollment, moduleId) => {
@@ -141,10 +142,7 @@ const getReadingRequirements = (lesson) => {
 
   const requiredSeconds = Math.min(
     MAX_READING_SECONDS,
-    Math.max(
-      MIN_READING_SECONDS,
-      estimatedSeconds
-    )
+    Math.max(MIN_READING_SECONDS, estimatedSeconds)
   );
 
   return {
@@ -158,7 +156,10 @@ const getReadingRequirements = (lesson) => {
 // RESOURCE ERRORS
 // ============================================================
 
-const createResourceError = (message, statusCode = 400) => {
+const createResourceError = (
+  message,
+  statusCode = 400
+) => {
   const error = new Error(message);
   error.statusCode = statusCode;
   return error;
@@ -199,8 +200,7 @@ const getVerifiedPdfMetadata = async (resource) => {
     );
   }
 
-  // Reuse only backend-verified metadata.
-
+  // Reuse only backend-verified PDF metadata.
   if (
     Number.isInteger(file.pageCount) &&
     file.pageCount > 0 &&
@@ -275,16 +275,16 @@ const getVerifiedPdfMetadata = async (resource) => {
     );
   }
 
-  let pdfDocument;
+  let loadingTask = null;
 
   try {
-    const loadingTask = pdfjs.getDocument({
+    loadingTask = pdfjs.getDocument({
       data: bytes,
       disableWorker: true,
       isEvalSupported: false,
     });
 
-    pdfDocument = await loadingTask.promise;
+    const pdfDocument = await loadingTask.promise;
 
     const totalPages = Number(pdfDocument.numPages);
 
@@ -345,13 +345,27 @@ const getVerifiedPdfMetadata = async (resource) => {
       throw error;
     }
 
+    console.error(
+      "[PDF_METADATA] PDF verification error:",
+      error
+    );
+
     throw createResourceError(
       "The PDF could not be read. Please upload a valid PDF.",
       422
     );
   } finally {
-    if (pdfDocument) {
-      await pdfDocument.destroy().catch(() => {});
+    // PDF.js cleanup belongs to the loading task.
+    // pdfDocument.destroy() is not available in every version.
+    if (loadingTask) {
+      try {
+        await loadingTask.destroy();
+      } catch (cleanupError) {
+        console.warn(
+          "[PDF_METADATA] PDF cleanup warning:",
+          cleanupError.message
+        );
+      }
     }
   }
 };
@@ -389,9 +403,6 @@ const getResourceReadingRequirements = async ({
 
       continue;
     }
-
-    // Count distinct pages actually visited.
-    // Do not use highestPage as proof of page coverage.
 
     const visitedPages = [
       ...new Set(
@@ -457,8 +468,7 @@ const getResourceReadingRequirements = async ({
     total: items.length,
     completed: completedCount,
     remaining: items.length - completedCount,
-    allCompleted:
-      items.length === completedCount,
+    allCompleted: items.length === completedCount,
     items,
   };
 };
@@ -585,8 +595,7 @@ const getCompletionRequirements = (
       totalDuration,
       watchedDuration,
       watchedPercentage: roundSeconds(watchedPercentage),
-      requiredPercentage:
-        VIDEO_COMPLETION_THRESHOLD,
+      requiredPercentage: VIDEO_COMPLETION_THRESHOLD,
       canComplete:
         totalDuration > 0 &&
         watchedPercentage >= VIDEO_COMPLETION_THRESHOLD,
@@ -926,6 +935,18 @@ const getOrCreateProgress = async ({
   });
 
   if (progress) {
+    // Keep the saved total duration synchronized with
+    // the current lesson configuration.
+    const totalDuration =
+      getVideoDurationInSeconds(lesson);
+
+    if (progress.totalDuration !== totalDuration) {
+      progress.totalDuration = totalDuration;
+      progress.course = lesson.course;
+      progress.enrollment = enrollment._id;
+      await progress.save();
+    }
+
     return progress;
   }
 
@@ -1126,7 +1147,7 @@ export const getCurriculum = asyncHandler(
                   watchedDuration:
                     progress.watchedDuration || 0,
                   totalDuration:
-                    progress.totalDuration || 0,
+                    getVideoDurationInSeconds(lesson),
                   watchedPercentage:
                     progress.watchedPercentage || 0,
                   lastPosition:
@@ -1523,10 +1544,6 @@ export const completeLesson = asyncHandler(
       );
     }
 
-    // --------------------------------------------------------
-    // VERIFY SERVER-RECORDED COMPLETION REQUIREMENTS
-    // --------------------------------------------------------
-
     const attachedResources = await Resource.find({
       lesson: lesson._id,
       course: lesson.course,
@@ -1555,9 +1572,7 @@ export const completeLesson = asyncHandler(
       );
     }
 
-    // --------------------------------------------------------
     // VIDEO REQUIREMENTS
-    // --------------------------------------------------------
 
     if (requirements.type === "video") {
       if (requirements.totalDuration <= 0) {
@@ -1583,9 +1598,7 @@ export const completeLesson = asyncHandler(
       }
     }
 
-    // --------------------------------------------------------
     // LESSON READING REQUIREMENTS
-    // --------------------------------------------------------
 
     else if (requirements.type === "reading") {
       if (
@@ -1610,9 +1623,7 @@ export const completeLesson = asyncHandler(
       );
     }
 
-    // --------------------------------------------------------
     // ATTACHED RESOURCE REQUIREMENTS
-    // --------------------------------------------------------
 
     if (!requirements.resources.allCompleted) {
       return sendResponse(
@@ -1624,10 +1635,6 @@ export const completeLesson = asyncHandler(
         }
       );
     }
-
-    // --------------------------------------------------------
-    // FINAL COMBINED VALIDATION
-    // --------------------------------------------------------
 
     if (!requirements.canComplete) {
       return sendResponse(
@@ -1642,9 +1649,7 @@ export const completeLesson = asyncHandler(
 
     const now = new Date();
 
-    // --------------------------------------------------------
     // MARK PROGRESS COMPLETED
-    // --------------------------------------------------------
 
     const progress = await Progress.findOneAndUpdate(
       {
@@ -1679,9 +1684,7 @@ export const completeLesson = asyncHandler(
       );
     }
 
-    // --------------------------------------------------------
     // UPDATE ENROLLMENT COMPLETION ONCE
-    // --------------------------------------------------------
 
     const updatedEnrollment =
       await Enrollment.findOneAndUpdate(
@@ -1722,9 +1725,7 @@ export const completeLesson = asyncHandler(
       );
     }
 
-    // --------------------------------------------------------
     // CALCULATE COURSE PROGRESS
-    // --------------------------------------------------------
 
     const course = await Course.findById(
       lesson.course
@@ -1789,9 +1790,7 @@ export const completeLesson = asyncHandler(
       }
     );
 
-    // --------------------------------------------------------
     // LESSON XP AND STUDENT COUNTERS
-    // --------------------------------------------------------
 
     if (updatedEnrollment) {
       const lessonXP =
@@ -1828,9 +1827,7 @@ export const completeLesson = asyncHandler(
       });
     }
 
-    // --------------------------------------------------------
     // COURSE COMPLETION
-    // --------------------------------------------------------
 
     let courseCompleted =
       currentEnrollment.isCompleted === true;
@@ -1914,9 +1911,6 @@ export const completeLesson = asyncHandler(
 // ============================================================
 // UPDATE LESSON PROGRESS
 // ============================================================
-// ============================================================
-// UPDATE LESSON PROGRESS
-// ============================================================
 
 export const updateProgress = asyncHandler(
   async (req, res) => {
@@ -1954,9 +1948,7 @@ export const updateProgress = asyncHandler(
 
     const lesson = access.lesson;
 
-    // --------------------------------------------------------
-    // VALIDATE ACTIVITY TYPE FIRST
-    // --------------------------------------------------------
+    // VALIDATE ACTIVITY TYPE
 
     const activityType = String(
       req.body?.activityType || ""
@@ -1976,9 +1968,7 @@ export const updateProgress = asyncHandler(
       );
     }
 
-    // --------------------------------------------------------
-    // RESOURCE READING DOES NOT DEPEND ON LESSON TYPE
-    // --------------------------------------------------------
+    // VALIDATE LESSON ACTIVITY CONFIGURATION
 
     let expectedType = null;
 
@@ -2000,6 +1990,8 @@ export const updateProgress = asyncHandler(
               lesson.video?.url
             ),
             videoDuration: lesson.video?.duration,
+            videoDurationSeconds:
+              getVideoDurationInSeconds(lesson),
             requestedActivityType: activityType,
           }
         );
@@ -2056,9 +2048,7 @@ export const updateProgress = asyncHandler(
 
     const now = new Date();
 
-    // --------------------------------------------------------
     // GET OR CREATE PROGRESS
-    // --------------------------------------------------------
 
     const progress = await getOrCreateProgress({
       studentId: req.user._id,
@@ -2074,9 +2064,7 @@ export const updateProgress = asyncHandler(
       );
     }
 
-    // --------------------------------------------------------
     // ALREADY COMPLETED
-    // --------------------------------------------------------
 
     if (progress.isCompleted) {
       const attachedResources = await Resource.find({
@@ -2102,9 +2090,9 @@ export const updateProgress = asyncHandler(
       );
     }
 
-    // --------------------------------------------------------
+    // ========================================================
     // RESOURCE PDF READING HEARTBEAT
-    // --------------------------------------------------------
+    // ========================================================
 
     if (activityType === "resource") {
       const resourceId = req.body?.resourceId;
@@ -2185,9 +2173,6 @@ export const updateProgress = asyncHandler(
           "The requested page exceeds the verified PDF page count"
         );
       }
-
-      // Reload the latest progress to avoid calculating
-      // resource progress from an outdated document.
 
       const latestBeforeUpdate =
         await Progress.findOne({
@@ -2280,9 +2265,7 @@ export const updateProgress = asyncHandler(
       let updateResult;
 
       if (!existingReading) {
-        // ----------------------------------------------------
         // FIRST HEARTBEAT FOR THIS RESOURCE
-        // ----------------------------------------------------
 
         updateResult = await Progress.updateOne(
           {
@@ -2316,9 +2299,7 @@ export const updateProgress = asyncHandler(
           }
         );
       } else {
-        // ----------------------------------------------------
         // SUBSEQUENT HEARTBEATS
-        // ----------------------------------------------------
 
         const readingFilter = {
           _id: latestBeforeUpdate._id,
@@ -2368,9 +2349,6 @@ export const updateProgress = asyncHandler(
           }
         );
       }
-
-      // A heartbeat that lost a concurrent update must not
-      // be reported as successfully saved.
 
       if (!updateResult?.matchedCount) {
         console.warn(
@@ -2438,6 +2416,11 @@ export const updateProgress = asyncHandler(
           creditedSeconds,
           readingPercentage:
             roundSeconds(readingPercentage),
+          activeSeconds:
+            latestProgress.resourceReadings?.find(
+              (item) =>
+                sameId(item.resource, resource._id)
+            )?.activeSeconds || 0,
         }
       );
 
@@ -2452,9 +2435,9 @@ export const updateProgress = asyncHandler(
       );
     }
 
-    // --------------------------------------------------------
+    // ========================================================
     // VIDEO HEARTBEAT
-    // --------------------------------------------------------
+    // ========================================================
 
     if (activityType === "video") {
       const totalDuration =
@@ -2591,6 +2574,23 @@ export const updateProgress = asyncHandler(
         }
       );
 
+      if (!updateResult?.matchedCount) {
+        console.warn(
+          "[VIDEO_PROGRESS] Heartbeat update conflict",
+          {
+            studentId: req.user._id.toString(),
+            lessonId: lesson._id.toString(),
+            currentTime: safeCurrentTime,
+          }
+        );
+
+        return sendResponse(
+          res,
+          409,
+          "Your video progress changed during this request. Please continue watching."
+        );
+      }
+
       const latestProgress =
         await Progress.findById(progress._id);
 
@@ -2624,12 +2624,27 @@ export const updateProgress = asyncHandler(
           resources: attachedResources,
         });
 
+      console.log(
+        "[VIDEO_PROGRESS] Heartbeat saved",
+        {
+          studentId: req.user._id.toString(),
+          lessonId: lesson._id.toString(),
+          currentTime: safeCurrentTime,
+          totalDuration,
+          creditedSeconds,
+          watchedDuration:
+            latestProgress.watchedDuration,
+          watchedPercentage:
+            latestProgress.watchedPercentage,
+          isPlaying,
+          isVisible,
+        }
+      );
+
       return sendResponse(
         res,
         200,
-        updateResult.modifiedCount > 0
-          ? "Video progress updated"
-          : "Video progress already updated",
+        "Video progress updated",
         {
           progress: latestProgress,
           completionRequirements,
@@ -2637,9 +2652,9 @@ export const updateProgress = asyncHandler(
       );
     }
 
-    // --------------------------------------------------------
+    // ========================================================
     // LESSON READING HEARTBEAT
-    // --------------------------------------------------------
+    // ========================================================
 
     const scrollPercent = Number(
       req.body?.scrollPercent
@@ -2748,6 +2763,23 @@ export const updateProgress = asyncHandler(
         readingUpdate
       );
 
+    if (!readingUpdateResult?.matchedCount) {
+      console.warn(
+        "[READING_PROGRESS] Heartbeat update conflict",
+        {
+          studentId: req.user._id.toString(),
+          lessonId: lesson._id.toString(),
+          scrollPercent: safeScrollPercent,
+        }
+      );
+
+      return sendResponse(
+        res,
+        409,
+        "Your reading progress changed during this request. Please continue reading."
+      );
+    }
+
     const latestProgress =
       await Progress.findById(progress._id);
 
@@ -2781,12 +2813,26 @@ export const updateProgress = asyncHandler(
         resources: attachedResources,
       });
 
+    console.log(
+      "[READING_PROGRESS] Heartbeat saved",
+      {
+        studentId: req.user._id.toString(),
+        lessonId: lesson._id.toString(),
+        scrollPercent: safeScrollPercent,
+        creditedSeconds,
+        readingActiveSeconds:
+          latestProgress.readingActiveSeconds,
+        readingMaxScrollPercent:
+          latestProgress.readingMaxScrollPercent,
+        readingReachedEnd:
+          latestProgress.readingReachedEnd,
+      }
+    );
+
     return sendResponse(
       res,
       200,
-      readingUpdateResult.modifiedCount > 0
-        ? "Reading progress updated"
-        : "Reading progress already updated",
+      "Reading progress updated",
       {
         progress: latestProgress,
         completionRequirements,
