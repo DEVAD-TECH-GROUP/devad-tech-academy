@@ -1694,6 +1694,8 @@ export const updateProgress = asyncHandler(
       );
     }
 
+
+
     // --------------------------------------------------------
     // VIDEO HEARTBEAT
     // --------------------------------------------------------
@@ -1819,33 +1821,26 @@ export const updateProgress = asyncHandler(
       };
 
       const updateResult = await Progress.updateOne(
-        heartbeatFilter,
-        {
-          $set: {
-            videoLastHeartbeatAt: now,
-            lastPosition: safeCurrentTime,
-            totalDuration,
-            lastAccessedAt: now,
-            enrollment: access.enrollment._id,
-            course: lesson.course,
+  heartbeatFilter,
+  {
+    $set: {
+      videoLastHeartbeatAt: now,
+      lastPosition: safeCurrentTime,
+      totalDuration,
+      watchedDuration: newWatchedDuration,
+      watchedPercentage: roundSeconds(
+        newWatchedPercentage
+      ),
+      lastAccessedAt: now,
+      enrollment: access.enrollment._id,
+      course: lesson.course,
 
-            // Save the incoming state for the NEXT interval.
-
-            videoWasPlaying: isPlaying,
-            videoWasVisible: isVisible,
-          },
-
-          $inc: {
-            watchedDuration: creditedSeconds,
-          },
-
-          $max: {
-            watchedPercentage:
-              newWatchedPercentage,
-          },
-        }
-      );
-
+      // Save the incoming state for the next interval.
+      videoWasPlaying: isPlaying,
+      videoWasVisible: isVisible,
+    },
+  }
+);
       const latestProgress =
         await Progress.findById(progress._id);
 
@@ -2039,3 +2034,4 @@ export const updateProgress = asyncHandler(
     );
   }
 );
+
