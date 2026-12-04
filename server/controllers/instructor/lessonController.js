@@ -1,4 +1,3 @@
-
 import mongoose from "mongoose";
 import cloudinary from "../../config/cloudinary.js";
 
@@ -544,7 +543,11 @@ export const updateLesson = asyncHandler(async (req, res) => {
 
   Object.assign(lesson, lessonData);
 
-  if (duration !== undefined) {
+  // Once a video is uploaded, its duration is owned by uploadVideo
+  // (verified from Cloudinary). Never let a form value overwrite it.
+  const hasUploadedVideo = Boolean(lesson.video?.public_id);
+
+  if (duration !== undefined && !hasUploadedVideo) {
     lesson.video = {
       ...(lesson.video?.toObject?.() || lesson.video || {}),
       duration: Number(duration),
