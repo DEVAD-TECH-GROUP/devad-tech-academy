@@ -106,24 +106,38 @@ const verifyCloudinaryDelivery = (
  * A 5-second video is valid:
  * 5 / 60 = 0.083333 minutes.
  */
+
 const getCloudinaryVideoDuration = async (publicId) => {
+  if (!publicId) {
+    throw new Error("Cloudinary video public ID is missing.");
+  }
+
+  console.log("========== CLOUDINARY VIDEO LOOKUP ==========");
+  console.log("Public ID:", publicId);
+
   const asset = await cloudinary.api.resource(publicId, {
     resource_type: "video",
     type: "authenticated",
   });
 
+  console.log("========== CLOUDINARY ASSET METADATA ==========");
+  console.dir(asset, { depth: null });
+
   const durationSeconds = Number(asset.duration);
 
-  if (
-    !Number.isFinite(durationSeconds) ||
-    durationSeconds <= 0
-  ) {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
     throw new Error(
-      "Cloudinary did not return a valid video duration."
+      `Invalid Cloudinary video duration: ${asset.duration}`
     );
   }
 
-  return durationSeconds / 60;
+  return {
+    durationSeconds,
+    durationMinutes: durationSeconds / 60,
+    format: asset.format,
+    bytes: asset.bytes,
+    publicId: asset.public_id,
+  };
 };
 
 const inferResourceType = (filename) => {
