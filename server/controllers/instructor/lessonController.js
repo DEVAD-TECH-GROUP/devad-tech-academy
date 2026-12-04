@@ -1,5 +1,6 @@
 
 import mongoose from "mongoose";
+import cloudinary from "../../config/cloudinary.js";
 
 import Lesson from "../../models/course/Lesson.js";
 import Module from "../../models/course/Module.js";
@@ -43,14 +44,7 @@ const getFileFormat = (file) => {
 };
 
 /**
- * Verify the actual Cloudinary delivery URL.
- *
- * Expected URL structure:
- * /video/authenticated/s--SIGNATURE--/upload/...
- * /raw/authenticated/s--SIGNATURE--/upload/...
- *
- * Do not trust database metadata or req.file.resource_type
- * as proof that an asset is protected.
+ * Verify authenticated Cloudinary delivery URL.
  */
 const verifyCloudinaryDelivery = (
   fileUrl,
@@ -101,6 +95,35 @@ const verifyCloudinaryDelivery = (
   } catch {
     return false;
   }
+};
+
+/**
+ * Get actual video duration from Cloudinary.
+ *
+ * Cloudinary returns duration in seconds.
+ * Lesson.video.duration is stored in minutes.
+ *
+ * A 5-second video is valid:
+ * 5 / 60 = 0.083333 minutes.
+ */
+const getCloudinaryVideoDuration = async (publicId) => {
+  const asset = await cloudinary.api.resource(publicId, {
+    resource_type: "video",
+    type: "authenticated",
+  });
+
+  const durationSeconds = Number(asset.duration);
+
+  if (
+    !Number.isFinite(durationSeconds) ||
+    durationSeconds <= 0
+  ) {
+    throw new Error(
+      "Cloudinary did not return a valid video duration."
+    );
+  }
+
+  return durationSeconds / 60;
 };
 
 const inferResourceType = (filename) => {
@@ -341,8 +364,6 @@ export const createLesson = asyncHandler(async (req, res) => {
     ...lessonData
   } = value;
 
-  // Lessons inherit publication from their parent module
-  // and course. Instructors do not publish lessons separately.
   const shouldPublish =
     module.isPublished === true &&
     course.status === "published";
@@ -417,7 +438,6 @@ export const updateLesson = asyncHandler(async (req, res) => {
     );
   }
 
-  // Lesson publication is controlled by its parent module.
   if (
     Object.prototype.hasOwnProperty.call(
       req.body,
@@ -539,7 +559,6 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     );
   }
 
-  // Protect historical student learning records.
   const [hasEnrollment, hasProgress] = await Promise.all([
     Enrollment.exists({
       course: course._id,
@@ -558,7 +577,6 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     );
   }
 
-  // Delete associated resource records.
   await Resource.deleteMany({
     lesson: lesson._id,
   });
@@ -569,7 +587,6 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     course: course._id,
   });
 
-  // Decrement module lesson counter safely.
   await Module.updateOne(
     {
       _id: moduleId,
@@ -583,7 +600,6 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     }
   );
 
-  // Decrement course lesson counter safely.
   await Course.updateOne(
     {
       _id: course._id,
@@ -653,16 +669,20 @@ export const uploadVideo = asyncHandler(async (req, res) => {
     );
   }
 
-  const duration = Number(req.body.duration ?? 0);
+  let duration;
 
-  if (
-    !Number.isFinite(duration) ||
-    duration < 0
-  ) {
+  try {
+    duration = await getCloudinaryVideoDuration(publicId);
+  } catch (error) {
+    console.error(
+      "Cloudinary video metadata error:",
+      error
+    );
+
     return sendResponse(
       res,
-      400,
-      "Video duration must be a valid non-negative number"
+      502,
+      "Video was uploaded, but its actual duration could not be verified. Please try again."
     );
   }
 
@@ -681,12 +701,13 @@ export const uploadVideo = asyncHandler(async (req, res) => {
   return sendResponse(
     res,
     200,
-    "Video uploaded and delivery configuration verified",
+    "Video uploaded and metadata verified successfully",
     {
       lessonId: lesson._id,
       video: {
         format,
         duration,
+        durationSeconds: duration * 60,
         deliveryType: "authenticated",
         resourceType: "video",
         uploaded: true,
