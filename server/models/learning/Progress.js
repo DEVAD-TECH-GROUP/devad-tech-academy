@@ -1,3 +1,4 @@
+
 import mongoose from "mongoose";
 
 const progressSchema = new mongoose.Schema(
@@ -8,41 +9,53 @@ const progressSchema = new mongoose.Schema(
       ref: "User",
       required: true,
     },
+
     course: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Course",
       required: true,
     },
+
     lesson: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Lesson",
       required: true,
     },
+
     enrollment: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Enrollment",
       required: true,
     },
 
-    // ── Progress ──────────────────────────────────────
+    // ── Completion ────────────────────────────────────
     isCompleted: {
       type: Boolean,
       default: false,
     },
+
     completedAt: {
       type: Date,
       default: null,
     },
 
-    // ── Watch time ────────────────────────────────────
+    // ── Video progress ────────────────────────────────
+    // These values must be calculated and updated by
+    // the backend, not accepted as cumulative totals
+    // from the browser.
+
     watchedDuration: {
       type: Number,
-      default: 0, // in seconds
+      default: 0,
+      min: 0,
     },
+
     totalDuration: {
       type: Number,
-      default: 0, // in seconds
+      default: 0,
+      min: 0,
     },
+
     watchedPercentage: {
       type: Number,
       default: 0,
@@ -50,23 +63,56 @@ const progressSchema = new mongoose.Schema(
       max: 100,
     },
 
-    // ── Last watched position ─────────────────────────
     lastPosition: {
       type: Number,
-      default: 0, // in seconds
+      default: 0,
+      min: 0,
     },
 
-    // ── Notes by student ──────────────────────────────
+    videoLastHeartbeatAt: {
+      type: Date,
+      default: null,
+    },
+
+    // ── Reading progress ──────────────────────────────
+    // Active reading time is accumulated by the server
+    // from successive valid heartbeat requests.
+
+    readingActiveSeconds: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    readingMaxScrollPercent: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 100,
+    },
+
+    readingLastHeartbeatAt: {
+      type: Date,
+      default: null,
+    },
+
+    readingReachedEnd: {
+      type: Boolean,
+      default: false,
+    },
+
+    // ── General activity ──────────────────────────────
     notes: {
       type: String,
       default: null,
     },
 
-    // ── Times accessed ────────────────────────────────
     accessCount: {
       type: Number,
       default: 0,
+      min: 0,
     },
+
     lastAccessedAt: {
       type: Date,
       default: null,
@@ -77,14 +123,24 @@ const progressSchema = new mongoose.Schema(
   }
 );
 
-// ── Prevent duplicate progress records ────────────────────
+// ── Indexes ───────────────────────────────────────────
 progressSchema.index(
   { student: 1, lesson: 1 },
   { unique: true }
 );
-progressSchema.index({ student: 1, course: 1 });
-progressSchema.index({ enrollment: 1 });
 
-const Progress = mongoose.model("Progress", progressSchema);
+progressSchema.index({
+  student: 1,
+  course: 1,
+});
+
+progressSchema.index({
+  enrollment: 1,
+});
+
+const Progress = mongoose.model(
+  "Progress",
+  progressSchema
+);
 
 export default Progress;
