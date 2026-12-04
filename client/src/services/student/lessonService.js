@@ -1,10 +1,25 @@
 import api from "../../api/Api";
 
-export const getLesson = (id) =>
-  api.get(`/student/lessons/${id}`);
+// Modules, lessons, lock state, progress and resume lesson
+export const getCurriculum = (courseId) =>
+  api.get(`/student/learning/courses/${courseId}/curriculum`);
 
-export const completeLesson = (id) =>
-  api.post(`/student/lessons/${id}/complete`);
+// Lesson content (sanitized) + saved progress
+export const getLesson = (lessonId) =>
+  api.get(`/student/lessons/${lessonId}`);
 
-export const updateProgress = (id, payload) =>
-  api.post(`/student/lessons/${id}/progress`, payload);
+// Authorized signed video URL
+export const getLessonVideo = (lessonId) =>
+  api.get(`/student/lessons/${lessonId}/video`);
+
+// Save watch progress
+export const saveLessonProgress = (lessonId, payload) =>
+  api.post(`/student/lessons/${lessonId}/progress`, payload);
+
+// Mark lesson complete
+export const completeLesson = (lessonId) =>
+  api.post(`/student/lessons/${lessonId}/complete`);
+
+// Temporary download URL for a resource
+export const getResourceDownload = (resourceId) =>
+  api.get(`/student/lessons/resources/${resourceId}/download`);
