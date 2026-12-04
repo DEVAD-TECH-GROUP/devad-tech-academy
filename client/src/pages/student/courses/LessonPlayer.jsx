@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { toast } from "react-hot-toast";
 
 import {
@@ -13,9 +13,23 @@ import EmptyState from "../../../components/common/EmptyState";
 import { SkeletonCard } from "../../../components/common/Skeleton";
 
 import { getResponseData } from "../../../utils/courseHelpers";
-import { formatDate, formatTime } from "../../../utils/formatDate";
 
 import LessonContent from "./LessonContent";
+
+// ============================================================
+// LESSON TYPE LABELS
+// ============================================================
+
+const LESSON_TYPE_LABELS = {
+  video: "VIDEO",
+  live: "LIVE",
+  text: "ARTICLE",
+  quiz: "QUIZ",
+  assignment: "ASSIGNMENT",
+};
+
+const getLessonTypeLabel = (type) =>
+  LESSON_TYPE_LABELS[String(type || "").toLowerCase()] || "LESSON";
 
 // ============================================================
 // RESPONSE NORMALIZATION
@@ -54,43 +68,57 @@ const normalizeCurriculum = (result = {}) => {
     ...result,
     modules,
     resumeLessonId: result.resumeLessonId || resumeLesson?._id || null,
+
     completedLessons: Number(
       result.completedLessons ??
         result.progress?.completedLessons ??
         result.enrollment?.totalLessonsCompleted ??
         0,
     ),
+
     totalLessons: Number(
       result.totalLessons ??
         result.progress?.totalLessons ??
         result.course?.totalLessons ??
         0,
     ),
+
     progress,
-    liveClasses: Array.isArray(result.liveClasses) ? result.liveClasses : [],
   };
 };
 
 // ============================================================
-// SIDEBAR
+// CURRICULUM SIDEBAR
 // ============================================================
 
 function CurriculumSidebar({ modules = [], activeLessonId, onSelect }) {
   return (
     <div className="bg-surface border border-border rounded-2xl p-3 space-y-4">
-      {modules.map((module) => (
+      <div className="px-2">
+        <h3 className="dsp text-sm font-bold text-text">Course curriculum</h3>
+
+        <p className="text-[11px] text-muted mt-1">
+          Select an available lesson to continue learning.
+        </p>
+      </div>
+
+      {modules.map((module, moduleIndex) => (
         <div key={module._id}>
-          <div className="px-2 mb-1">
-            <p className="text-xs font-bold text-text">{module.title}</p>
+          <div className="px-2 mb-2">
+            <p className="text-[10px] uppercase tracking-wider text-muted font-semibold">
+              Module {moduleIndex + 1}
+            </p>
+
+            <p className="text-xs font-bold text-text mt-1">{module.title}</p>
 
             {module.locked && (
-              <p className="text-[10px] text-yellow-500 mt-0.5">
+              <p className="text-[10px] text-yellow-500 mt-1">
                 🔒 {module.lockedMessage || "This module is locked."}
               </p>
             )}
           </div>
 
-          <div className="space-y-0.5">
+          <div className="space-y-1">
             {(module.lessons || []).map((lesson) => {
               const active = lesson._id === activeLessonId;
               const locked = lesson.locked || module.locked;
@@ -101,82 +129,44 @@ function CurriculumSidebar({ modules = [], activeLessonId, onSelect }) {
                   type="button"
                   disabled={locked}
                   onClick={() => onSelect(lesson)}
-                  className={`w-full text-left flex items-center gap-2 rounded-xl px-2 py-2 text-xs transition ${
+                  aria-current={active ? "page" : undefined}
+                  className={`w-full text-left flex items-center gap-2 rounded-xl px-2.5 py-2.5 text-xs transition ${
                     active
-                      ? "bg-accent/10 text-accent font-semibold"
+                      ? "bg-accent/10 text-accent font-semibold border border-accent/20"
                       : locked
                         ? "text-muted/60 cursor-not-allowed"
-                        : "text-muted hover:bg-surfaceHigh hover:text-text"
+                        : "text-muted hover:bg-surfaceHigh hover:text-text border border-transparent"
                   }`}
                 >
                   <span className="w-4 shrink-0 text-center">
                     {locked ? "🔒" : lesson.completed ? "✓" : "○"}
                   </span>
 
-                  <span className="flex-1 truncate">{lesson.title}</span>
+                  <span className="flex-1 min-w-0">
+                    <span className="block truncate">{lesson.title}</span>
+                  </span>
 
-                  {lesson.type && (
-                    <span className="text-[10px] uppercase text-muted shrink-0">
-                      {lesson.type}
-                    </span>
-                  )}
+                  <span
+                    className={`text-[9px] font-bold tracking-wide shrink-0 px-1.5 py-1 rounded-md ${
+                      active
+                        ? "bg-accent/10 text-accent"
+                        : "bg-background text-muted"
+                    }`}
+                  >
+                    {getLessonTypeLabel(lesson.type)}
+                  </span>
                 </button>
               );
             })}
 
             {(!module.lessons || module.lessons.length === 0) && (
-              <p className="px-2 py-1 text-[11px] text-muted">
+              <p className="px-2 py-2 text-[11px] text-muted">
                 No published lessons yet.
               </p>
             )}
           </div>
         </div>
       ))}
-    </div>
-  );
-}
-
-// ============================================================
-// LIVE CLASSES
-// ============================================================
-
-function LiveClassesPanel({ liveClasses = [] }) {
-  if (!liveClasses.length) return null;
-
-  return (
-    <div className="bg-surface border border-border rounded-2xl p-3">
-      <h3 className="dsp text-xs font-bold text-text mb-2 px-2">
-        Live classes for this course
-      </h3>
-
-      <div className="space-y-2">
-        {liveClasses.map((liveClass) => (
-          <Link
-            key={liveClass._id}
-            to={`/student/live-classes/${liveClass._id}/classroom`}
-            className="block bg-background border border-border rounded-xl px-3 py-2 hover:border-accent transition"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-text truncate">
-                {liveClass.title}
-              </p>
-
-              {liveClass.status === "live" && (
-                <span className="text-[10px] font-bold text-green shrink-0">
-                  ● LIVE
-                </span>
-              )}
-            </div>
-
-            {liveClass.scheduledAt && (
-              <p className="text-[11px] text-muted mt-0.5">
-                {formatDate(liveClass.scheduledAt)} at{" "}
-                {formatTime(liveClass.scheduledAt)}
-              </p>
-            )}
-          </Link>
-        ))}
-      </div>
     </div>
   );
 }
@@ -249,10 +239,6 @@ export default function LessonPlayer() {
         }
 
         const normalized = normalizeCurriculum(result);
-
-        if (!Array.isArray(normalized.modules)) {
-          throw new Error("Course modules could not be loaded.");
-        }
 
         setCurriculum(normalized);
       } catch (error) {
@@ -347,7 +333,7 @@ export default function LessonPlayer() {
     setLessonData(null);
     setLessonError("");
 
-    // The requested lesson must belong to this course.
+    // Requested lesson must belong to this course.
     if (!activeLesson) {
       setLoadingLesson(false);
       setLessonError("This lesson is not available in this course.");
@@ -355,7 +341,7 @@ export default function LessonPlayer() {
       return undefined;
     }
 
-    // Do not request locked lessons.
+    // Never request locked lessons.
     if (activeLesson.locked || activeLesson.moduleLocked) {
       setLoadingLesson(false);
       return undefined;
@@ -455,7 +441,7 @@ export default function LessonPlayer() {
         const response = await completeLesson(currentId);
         const result = getResponseData(response);
 
-        // Update active lesson state.
+        // Update active lesson.
         setLessonData((current) => {
           if (!current || current.lesson._id !== currentId) {
             return current;
@@ -490,14 +476,13 @@ export default function LessonPlayer() {
             ),
           }));
 
-          const completedLessons = modules
-            .flatMap((module) => module.lessons || [])
-            .filter((lesson) => lesson.completed).length;
+          const allLessons = modules.flatMap((module) => module.lessons || []);
 
-          const totalLessons = modules.reduce(
-            (total, module) => total + (module.lessons || []).length,
-            0,
-          );
+          const completedLessons = allLessons.filter(
+            (lesson) => lesson.completed,
+          ).length;
+
+          const totalLessons = allLessons.length;
 
           return {
             ...current,
@@ -616,7 +601,7 @@ export default function LessonPlayer() {
   }
 
   // ==========================================================
-  // LOCKED LESSON
+  // LOCKED MODULE
   // ==========================================================
 
   const lockedModule =
@@ -715,7 +700,7 @@ export default function LessonPlayer() {
               {/* LESSON TITLE */}
 
               <div className="flex items-start justify-between gap-3 flex-wrap">
-                <div>
+                <div className="min-w-0">
                   <p className="text-[11px] text-muted mb-1">
                     {activeLesson?.moduleTitle}
                   </p>
@@ -723,6 +708,10 @@ export default function LessonPlayer() {
                   <h2 className="dsp text-xl font-bold text-text">
                     {lessonData.lesson.title}
                   </h2>
+
+                  <span className="inline-flex mt-2 text-[10px] font-bold tracking-wide text-accent bg-accent/10 rounded-md px-2 py-1">
+                    {getLessonTypeLabel(lessonData.lesson.type)}
+                  </span>
                 </div>
 
                 {lessonData.completed && (
@@ -780,16 +769,14 @@ export default function LessonPlayer() {
           )}
         </div>
 
-        {/* SIDEBAR */}
+        {/* CURRICULUM SIDEBAR */}
 
-        <aside className="lg:col-span-1 space-y-4 lg:sticky lg:top-4">
+        <aside className="lg:col-span-1 lg:sticky lg:top-4">
           <CurriculumSidebar
             modules={curriculum.modules}
             activeLessonId={lessonId}
             onSelect={goToLesson}
           />
-
-          <LiveClassesPanel liveClasses={curriculum.liveClasses} />
         </aside>
       </div>
     </div>
