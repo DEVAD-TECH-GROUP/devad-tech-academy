@@ -379,16 +379,29 @@ export const checkStudentLessonAccess = async ({
 // CHECK STUDENT RESOURCE ACCESS
 // ============================================================
 
+// ============================================================
+// CHECK STUDENT RESOURCE ACCESS
+// ============================================================
+
 export const checkStudentResourceAccess = async ({
   studentId,
   resourceId,
+  requireDownload = false,
 }) => {
+  // ----------------------------------------------------------
+  // Validate IDs
+  // ----------------------------------------------------------
+
   if (
     !isValidObjectId(studentId) ||
     !isValidObjectId(resourceId)
   ) {
     return deny(400, "Invalid student or resource ID");
   }
+
+  // ----------------------------------------------------------
+  // Find resource
+  // ----------------------------------------------------------
 
   const resource = await Resource.findById(resourceId);
 
@@ -403,23 +416,39 @@ export const checkStudentResourceAccess = async ({
     );
   }
 
+  // ----------------------------------------------------------
+  // Validate lesson access
+  // ----------------------------------------------------------
+
+  // Viewing a resource does not require download permission.
+  // The optional requireDownload flag is retained for
+  // compatibility with any existing download-only callers.
   const access = await checkStudentLessonAccess({
     studentId,
     lessonId: resource.lesson,
-    requireDownload: true,
+    requireDownload,
   });
 
   if (!access.allowed) {
     return access;
   }
 
-  // Explicitly prevent preview resources from being downloaded.
+  // ----------------------------------------------------------
+  // Prevent preview resource access
+  // ----------------------------------------------------------
+
+  // Free previews may expose lesson content, but do not grant
+  // access to attached resources.
   if (access.isPreview) {
     return deny(
       403,
-      "Preview lessons do not grant resource downloads"
+      "Preview lessons do not grant access to attached resources"
     );
   }
+
+  // ----------------------------------------------------------
+  // Validate resource-course relationship
+  // ----------------------------------------------------------
 
   if (!sameId(resource.course, access.course._id)) {
     return deny(
@@ -427,6 +456,10 @@ export const checkStudentResourceAccess = async ({
       "Resource and lesson course do not match"
     );
   }
+
+  // ----------------------------------------------------------
+  // Access granted
+  // ----------------------------------------------------------
 
   return allow({
     ...access,

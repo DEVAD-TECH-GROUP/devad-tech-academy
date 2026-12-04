@@ -1,9 +1,66 @@
 
 import mongoose from "mongoose";
 
+// ============================================================
+// RESOURCE READING PROGRESS
+// ============================================================
+
+const resourceReadingSchema = new mongoose.Schema(
+  {
+    resource: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Resource",
+      required: true,
+    },
+
+    totalPages: {
+      type: Number,
+      required: true,
+      min: 1,
+    },
+
+    highestPage: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    readingPercentage: {
+      type: Number,
+      default: 0,
+      min: 0,
+      max: 100,
+    },
+
+    activeSeconds: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    lastHeartbeatAt: {
+      type: Date,
+      default: null,
+    },
+
+    reachedEnd: {
+      type: Boolean,
+      default: false,
+    },
+  },
+  {
+    _id: false,
+  }
+);
+
+// ============================================================
+// LESSON PROGRESS
+// ============================================================
+
 const progressSchema = new mongoose.Schema(
   {
     // ── References ────────────────────────────────────
+
     student: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
@@ -29,6 +86,7 @@ const progressSchema = new mongoose.Schema(
     },
 
     // ── Completion ────────────────────────────────────
+
     isCompleted: {
       type: Boolean,
       default: false,
@@ -40,7 +98,6 @@ const progressSchema = new mongoose.Schema(
     },
 
     // ── Video progress ────────────────────────────────
-    // Cumulative values are calculated by the backend.
 
     watchedDuration: {
       type: Number,
@@ -72,10 +129,6 @@ const progressSchema = new mongoose.Schema(
       default: null,
     },
 
-    // State reported by the previous heartbeat.
-    // Used to decide whether the preceding interval
-    // qualifies for watched-time accumulation.
-
     videoWasPlaying: {
       type: Boolean,
       default: false,
@@ -86,8 +139,7 @@ const progressSchema = new mongoose.Schema(
       default: false,
     },
 
-    // ── Reading progress ──────────────────────────────
-    // Active reading time is accumulated by the backend.
+    // ── Lesson reading progress ───────────────────────
 
     readingActiveSeconds: {
       type: Number,
@@ -112,8 +164,6 @@ const progressSchema = new mongoose.Schema(
       default: false,
     },
 
-    // State reported by the previous reading heartbeat.
-
     readingWasActive: {
       type: Boolean,
       default: false,
@@ -124,7 +174,15 @@ const progressSchema = new mongoose.Schema(
       default: false,
     },
 
+    // ── Attached resource reading progress ────────────
+
+    resourceReadings: {
+      type: [resourceReadingSchema],
+      default: [],
+    },
+
     // ── General activity ──────────────────────────────
+
     notes: {
       type: String,
       default: null,
@@ -146,7 +204,9 @@ const progressSchema = new mongoose.Schema(
   }
 );
 
-// ── Indexes ───────────────────────────────────────────
+// ============================================================
+// INDEXES
+// ============================================================
 
 progressSchema.index(
   { student: 1, lesson: 1 },

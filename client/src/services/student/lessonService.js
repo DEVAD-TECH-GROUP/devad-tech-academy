@@ -22,8 +22,12 @@ export const getLesson = (lessonId) =>
 export const getLessonVideo = (lessonId) =>
   api.get(`/student/lessons/${lessonId}/video`);
 
-export const getResourceDownload = (resourceId) =>
-  api.get(`/student/lessons/resources/${resourceId}/download`);
+// ============================================================
+// IN-APP RESOURCE VIEWING
+// ============================================================
+
+export const viewResource = (resourceId) =>
+  api.get(`/student/lessons/resources/${resourceId}/view`);
 
 // ============================================================
 // LESSON PROGRESS
