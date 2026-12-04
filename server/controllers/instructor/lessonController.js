@@ -43,9 +43,86 @@ const getFileFormat = (file) => {
   return match ? match[1].toLowerCase() : null;
 };
 
+// ============================================================
+// CLOUDINARY VIDEO DURATION
+// ============================================================
+
 /**
- * Verify authenticated Cloudinary delivery URL.
+ * Retrieves actual video duration from Cloudinary.
+ *
+ * IMPORTANT:
+ * media_metadata: true is required to retrieve
+ * detailed video metadata, including duration.
+ *
+ * Cloudinary duration is returned in seconds.
+ * Lesson.video.duration is stored in minutes.
+ *
+ * Example:
+ * 5 seconds / 60 = 0.083333 minutes.
  */
+
+const getCloudinaryVideoDuration = async (publicId) => {
+  if (!publicId) {
+    throw new Error("Cloudinary video public ID is missing.");
+  }
+
+  console.log("\n========== CLOUDINARY VIDEO METADATA LOOKUP ==========");
+  console.log("Public ID:", publicId);
+
+  const asset = await cloudinary.api.resource(publicId, {
+    resource_type: "video",
+    type: "authenticated",
+    media_metadata: true,
+  });
+
+  console.log("========== CLOUDINARY VIDEO ASSET ==========");
+
+  console.dir(
+    {
+      public_id: asset.public_id,
+      resource_type: asset.resource_type,
+      type: asset.type,
+      format: asset.format,
+      bytes: asset.bytes,
+      duration: asset.duration,
+      media_metadata: asset.media_metadata,
+    },
+    { depth: 5 }
+  );
+
+  const durationSeconds = Number(asset.duration);
+
+  if (
+    !Number.isFinite(durationSeconds) ||
+    durationSeconds <= 0
+  ) {
+    throw new Error(
+      `Cloudinary returned an invalid video duration: ${asset.duration}`
+    );
+  }
+
+  const durationMinutes = durationSeconds / 60;
+
+  console.log("========== VERIFIED VIDEO DURATION ==========");
+
+  console.log({
+    durationSeconds,
+    durationMinutes,
+  });
+
+  return {
+    durationSeconds,
+    durationMinutes,
+    format: asset.format,
+    bytes: asset.bytes,
+    publicId: asset.public_id,
+  };
+};
+
+// ============================================================
+// CLOUDINARY DELIVERY VERIFICATION
+// ============================================================
+
 const verifyCloudinaryDelivery = (
   fileUrl,
   expectedResourceType
@@ -97,48 +174,9 @@ const verifyCloudinaryDelivery = (
   }
 };
 
-/**
- * Get actual video duration from Cloudinary.
- *
- * Cloudinary returns duration in seconds.
- * Lesson.video.duration is stored in minutes.
- *
- * A 5-second video is valid:
- * 5 / 60 = 0.083333 minutes.
- */
-
-const getCloudinaryVideoDuration = async (publicId) => {
-  if (!publicId) {
-    throw new Error("Cloudinary video public ID is missing.");
-  }
-
-  console.log("========== CLOUDINARY VIDEO LOOKUP ==========");
-  console.log("Public ID:", publicId);
-
-  const asset = await cloudinary.api.resource(publicId, {
-    resource_type: "video",
-    type: "authenticated",
-  });
-
-  console.log("========== CLOUDINARY ASSET METADATA ==========");
-  console.dir(asset, { depth: null });
-
-  const durationSeconds = Number(asset.duration);
-
-  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
-    throw new Error(
-      `Invalid Cloudinary video duration: ${asset.duration}`
-    );
-  }
-
-  return {
-    durationSeconds,
-    durationMinutes: durationSeconds / 60,
-    format: asset.format,
-    bytes: asset.bytes,
-    publicId: asset.public_id,
-  };
-};
+// ============================================================
+// RESOURCE HELPERS
+// ============================================================
 
 const inferResourceType = (filename) => {
   const extension = filename
@@ -164,6 +202,10 @@ const inferResourceType = (filename) => {
       return RESOURCE_TYPES.OTHER;
   }
 };
+
+// ============================================================
+// INSTRUCTOR OWNERSHIP HELPERS
+// ============================================================
 
 const getInstructorCourse = async (
   moduleId,
@@ -640,6 +682,14 @@ export const deleteLesson = asyncHandler(async (req, res) => {
 export const uploadVideo = asyncHandler(async (req, res) => {
   const { id } = req.params;
 
+  console.log("\n========== INSTRUCTOR VIDEO UPLOAD CONTROLLER ==========");
+
+  console.log({
+    lessonId: id,
+    instructorId: req.user?._id,
+    fileReceived: Boolean(req.file),
+  });
+
   if (!isValidObjectId(id)) {
     return sendResponse(res, 400, "Invalid lesson ID");
   }
@@ -663,15 +713,27 @@ export const uploadVideo = asyncHandler(async (req, res) => {
 
   const { lesson } = result;
 
+  // multer-storage-cloudinary returns filename and path
+  // in this project's current upload configuration.
+
   const publicId = getUploadedPublicId(req.file);
   const videoUrl = getUploadedFileUrl(req.file);
-  const format = getFileFormat(req.file);
+  const uploadedFormat = getFileFormat(req.file);
 
-  if (!publicId || !videoUrl || !format) {
+  console.log("UPLOADED VIDEO FILE:", {
+    publicId,
+    videoUrl,
+    uploadedFormat,
+    filename: req.file.filename,
+    path: req.file.path,
+    size: req.file.size,
+  });
+
+  if (!publicId || !videoUrl) {
     return sendResponse(
       res,
       500,
-      "Cloudinary did not return complete video metadata"
+      "Cloudinary did not return the required video information"
     );
   }
 
@@ -683,15 +745,21 @@ export const uploadVideo = asyncHandler(async (req, res) => {
     );
   }
 
-  let duration;
+  let videoMetadata;
 
   try {
-    duration = await getCloudinaryVideoDuration(publicId);
+    videoMetadata = await getCloudinaryVideoDuration(publicId);
   } catch (error) {
-    console.error(
-      "Cloudinary video metadata error:",
-      error
-    );
+    console.error("\n========== CLOUDINARY VIDEO METADATA ERROR ==========");
+
+    console.error({
+      message: error.message,
+      http_code: error.http_code,
+      name: error.name,
+      publicId,
+    });
+
+    console.error(error);
 
     return sendResponse(
       res,
@@ -700,11 +768,24 @@ export const uploadVideo = asyncHandler(async (req, res) => {
     );
   }
 
+  const {
+    durationSeconds,
+    durationMinutes,
+    format: cloudinaryFormat,
+  } = videoMetadata;
+
+  const finalFormat =
+    cloudinaryFormat || uploadedFormat || "mp4";
+
+  // IMPORTANT:
+  // Store durationMinutes as a NUMBER.
+  // Do not store the videoMetadata object here.
+
   lesson.video = {
     public_id: publicId,
     url: videoUrl,
-    format,
-    duration,
+    format: finalFormat,
+    duration: durationMinutes,
     thumbnail: req.body.thumbnail || null,
     deliveryType: "authenticated",
     resourceType: "video",
@@ -712,18 +793,33 @@ export const uploadVideo = asyncHandler(async (req, res) => {
 
   await lesson.save();
 
+  console.log("\n========== VIDEO SAVED TO LESSON ==========");
+
+  console.log({
+    lessonId: lesson._id,
+    publicId,
+    format: finalFormat,
+    durationSeconds,
+    durationMinutes,
+    deliveryType: "authenticated",
+    resourceType: "video",
+  });
+
   return sendResponse(
     res,
     200,
     "Video uploaded and metadata verified successfully",
     {
       lessonId: lesson._id,
+
       video: {
-        format,
-        duration,
-        durationSeconds: duration * 60,
+        public_id: publicId,
+        format: finalFormat,
+        duration: durationMinutes,
+        durationSeconds,
         deliveryType: "authenticated",
         resourceType: "video",
+        isAvailable: true,
         uploaded: true,
       },
     }
@@ -883,12 +979,14 @@ export const uploadResource = asyncHandler(async (req, res) => {
         name: resource.name,
         description: resource.description,
         type: resource.type,
+
         file: {
           size: resource.file.size,
           format: resource.file.format,
           deliveryType: resource.file.deliveryType,
           resourceType: resource.file.resourceType,
         },
+
         isPublic: resource.isPublic,
       },
     }
