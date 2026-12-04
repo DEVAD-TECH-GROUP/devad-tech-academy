@@ -1,5 +1,7 @@
 
 import mongoose from "mongoose";
+import cloudinary from "../../config/cloudinary.js";
+import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 
 import Lesson from "../../models/course/Lesson.js";
 import Module from "../../models/course/Module.js";
@@ -42,6 +44,14 @@ const PAID_ACCESS_STATUSES = [
   "partially_paid",
   "paid",
 ];
+
+const RESOURCE_READING_END_THRESHOLD = 95;
+
+const RESOURCE_SECONDS_PER_PAGE = 30;
+const MIN_RESOURCE_READING_SECONDS = 30;
+const MAX_RESOURCE_READING_SECONDS = 1800;
+
+const MAX_PDF_SIZE_BYTES = 50 * 1024 * 1024;
 
 // ============================================================
 // GENERAL HELPERS
@@ -144,6 +154,340 @@ const getReadingRequirements = (lesson) => {
     wordCount: words,
     requiredSeconds,
     requiredScrollPercent: READING_END_THRESHOLD,
+  };
+};
+
+// ============================================================
+// VERIFIED PDF METADATA
+// ============================================================
+
+// The browser never supplies the authoritative page count.
+// The backend downloads the authenticated Cloudinary asset,
+// parses the actual PDF, and stores the verified result.
+
+const createResourceError = (message, statusCode = 400) => {
+  const error = new Error(message);
+  error.statusCode = statusCode;
+  return error;
+};
+
+const getVerifiedPdfMetadata = async (resource) => {
+  const file = resource?.file || {};
+
+  const format = String(file.format || "")
+    .toLowerCase()
+    .replace(/^\./, "");
+
+  if (format !== "pdf") {
+    throw createResourceError(
+      "This resource is not a PDF that the in-app reader supports yet.",
+      415
+    );
+  }
+
+  if (!file.public_id) {
+    throw createResourceError(
+      "The PDF resource has no valid stored file.",
+      422
+    );
+  }
+
+if (
+  file.deliveryType !== "authenticated" ||
+  file.resourceType !== "raw"
+) {
+  throw createResourceError(
+    "This resource is not stored as a protected authenticated document.",
+    403
+  );
+}
+
+  // Reuse only metadata previously verified by this backend.
+
+  if (
+    Number.isInteger(file.pageCount) &&
+    file.pageCount > 0 &&
+    Number.isInteger(file.readingRequiredSeconds) &&
+    file.readingRequiredSeconds >=
+      MIN_RESOURCE_READING_SECONDS &&
+    file.pageCountVerifiedAt
+  ) {
+    return {
+      totalPages: file.pageCount,
+      requiredSeconds: file.readingRequiredSeconds,
+    };
+  }
+
+  const expiresAt =
+    Math.floor(Date.now() / 1000) + 300;
+
+  const signedUrl =
+    cloudinary.utils.private_download_url(
+      file.public_id,
+      "pdf",
+      {
+        resource_type: "raw",
+        type: "authenticated",
+        expires_at: expiresAt,
+        attachment: false,
+      }
+    );
+
+  const response = await fetch(signedUrl);
+
+  if (!response.ok) {
+    throw createResourceError(
+      "The PDF could not be retrieved for verification.",
+      502
+    );
+  }
+
+  const contentLength = Number(
+    response.headers.get("content-length") || 0
+  );
+
+  if (
+    contentLength > MAX_PDF_SIZE_BYTES
+  ) {
+    throw createResourceError(
+      "This PDF exceeds the supported reading size.",
+      413
+    );
+  }
+
+  const arrayBuffer = await response.arrayBuffer();
+
+  if (
+    arrayBuffer.byteLength === 0 ||
+    arrayBuffer.byteLength > MAX_PDF_SIZE_BYTES
+  ) {
+    throw createResourceError(
+      "The PDF file is empty or exceeds the supported size.",
+      422
+    );
+  }
+
+  const bytes = new Uint8Array(arrayBuffer);
+
+  // Basic file signature check before parsing.
+
+  const signature = new TextDecoder().decode(
+    bytes.slice(0, 5)
+  );
+
+  if (signature !== "%PDF-") {
+    throw createResourceError(
+      "The stored resource is not a valid PDF file.",
+      422
+    );
+  }
+
+  let pdfDocument;
+
+  try {
+    const loadingTask = pdfjs.getDocument({
+      data: bytes,
+      disableWorker: true,
+      isEvalSupported: false,
+    });
+
+    pdfDocument = await loadingTask.promise;
+
+    const totalPages = Number(
+      pdfDocument.numPages
+    );
+
+    if (
+      !Number.isInteger(totalPages) ||
+      totalPages < 1
+    ) {
+      throw createResourceError(
+        "The PDF has an invalid page count.",
+        422
+      );
+    }
+
+    // Server-side reading-time calculation.
+    const requiredSeconds = Math.min(
+      MAX_RESOURCE_READING_SECONDS,
+      Math.max(
+        MIN_RESOURCE_READING_SECONDS,
+        totalPages * RESOURCE_SECONDS_PER_PAGE
+      )
+    );
+
+    // Save only metadata calculated by the backend.
+    const updateResult = await Resource.updateOne(
+      {
+        _id: resource._id,
+        "file.public_id": file.public_id,
+      },
+      {
+        $set: {
+          "file.pageCount": totalPages,
+          "file.readingRequiredSeconds":
+            requiredSeconds,
+          "file.pageCountVerifiedAt": new Date(),
+        },
+      }
+    );
+
+    if (!updateResult.matchedCount) {
+      throw createResourceError(
+        "The resource changed during PDF verification. Please try again.",
+        409
+      );
+    }
+
+    // Keep the current document instance consistent.
+    resource.file.pageCount = totalPages;
+    resource.file.readingRequiredSeconds =
+      requiredSeconds;
+    resource.file.pageCountVerifiedAt =
+      new Date();
+
+    return {
+      totalPages,
+      requiredSeconds,
+    };
+  } catch (error) {
+    if (error.statusCode) {
+      throw error;
+    }
+
+    throw createResourceError(
+      "The PDF could not be read. Please upload a valid PDF.",
+      422
+    );
+  } finally {
+    if (pdfDocument) {
+      await pdfDocument.destroy().catch(() => {});
+    }
+  }
+};
+
+// ============================================================
+// RESOURCE READING REQUIREMENTS
+// ============================================================
+
+const getResourceReadingRequirements = async ({
+  resources,
+  progress,
+}) => {
+  const readings =
+    progress?.resourceReadings || [];
+
+  const items = [];
+
+  for (const resource of resources) {
+    const reading = readings.find((item) =>
+      sameId(item.resource, resource._id)
+    );
+
+    let metadata;
+
+    try {
+      metadata = await getVerifiedPdfMetadata(
+        resource
+      );
+    } catch (error) {
+      items.push({
+        resourceId: resource._id,
+        name: resource.name,
+        supported: false,
+        canComplete: false,
+        reason: error.message,
+      });
+
+      continue;
+    }
+
+    const highestPage = Math.min(
+      metadata.totalPages,
+      Math.max(0, Number(reading?.highestPage || 0))
+    );
+
+    const readingPercentage =
+      metadata.totalPages > 0
+        ? Math.min(
+            100,
+            (highestPage / metadata.totalPages) * 100
+          )
+        : 0;
+
+    const activeSeconds = Number(
+      reading?.activeSeconds || 0
+    );
+
+    const reachedEnd =
+      reading?.reachedEnd === true ||
+      readingPercentage >=
+        RESOURCE_READING_END_THRESHOLD;
+
+    const hasRequiredTime =
+      activeSeconds >= metadata.requiredSeconds;
+
+    items.push({
+      resourceId: resource._id,
+      name: resource.name,
+      supported: true,
+      totalPages: metadata.totalPages,
+      highestPage,
+      readingPercentage: roundSeconds(
+        readingPercentage
+      ),
+      activeSeconds,
+      requiredSeconds: metadata.requiredSeconds,
+      reachedEnd,
+      hasRequiredTime,
+      canComplete:
+        reachedEnd && hasRequiredTime,
+    });
+  }
+
+  const completedCount = items.filter(
+    (item) => item.canComplete
+  ).length;
+
+  return {
+    total: items.length,
+    completed: completedCount,
+    remaining: items.length - completedCount,
+    allCompleted:
+      items.length === completedCount,
+    items,
+  };
+};
+
+// ============================================================
+// COMBINED COMPLETION REQUIREMENTS
+// ============================================================
+
+const getFullCompletionRequirements = async ({
+  lesson,
+  progress,
+  resources,
+}) => {
+  const baseRequirements =
+    getCompletionRequirements(
+      lesson,
+      progress
+    );
+
+  const resourceRequirements =
+    await getResourceReadingRequirements({
+      resources,
+      progress,
+    });
+
+  return {
+    ...baseRequirements,
+
+    resources: resourceRequirements,
+
+    canComplete:
+      baseRequirements.canComplete &&
+      resourceRequirements.allCompleted,
   };
 };
 
@@ -1015,7 +1359,6 @@ export const getCurriculum = asyncHandler(
 // ============================================================
 // GET SINGLE LESSON
 // ============================================================
-
 export const getLesson = asyncHandler(
   async (req, res) => {
     const { id } = req.params;
@@ -1080,6 +1423,7 @@ export const getLesson = asyncHandler(
             videoWasVisible: false,
             readingWasActive: false,
             readingWasVisible: false,
+            resourceReadings: [],
           },
 
           $inc: {
@@ -1103,12 +1447,13 @@ export const getLesson = asyncHandler(
         }
       );
 
+      // Keep protected file metadata available internally.
+      // sanitizeResource() removes it before responding.
+
       resources = await Resource.find({
         lesson: lesson._id,
         course: lesson.course,
-      }).select(
-        "-file.url -file.public_id -file.deliveryType -file.resourceType"
-      );
+      });
     }
 
     const safeLesson = sanitizeLesson(lesson);
@@ -1118,10 +1463,11 @@ export const getLesson = asyncHandler(
     );
 
     const completionRequirements =
-      getCompletionRequirements(
+      await getFullCompletionRequirements({
         lesson,
-        progress
-      );
+        progress,
+        resources,
+      });
 
     return sendResponse(
       res,
@@ -1129,7 +1475,10 @@ export const getLesson = asyncHandler(
       "Lesson retrieved successfully",
       {
         lesson: safeLesson,
+
+        // Includes progress.resourceReadings.
         progress,
+
         completionRequirements,
 
         access: {
@@ -1143,7 +1492,6 @@ export const getLesson = asyncHandler(
     );
   }
 );
-
 // ============================================================
 // COMPLETE LESSON
 // ============================================================
@@ -1194,7 +1542,7 @@ export const completeLesson = asyncHandler(
     }
 
     // --------------------------------------------------------
-    // VERIFY SERVER-RECORDED COMPLETION REQUIREMENTS
+
     // --------------------------------------------------------
 
     const existingProgress = await Progress.findOne({
@@ -1211,68 +1559,102 @@ export const completeLesson = asyncHandler(
       );
     }
 
-    const requirements =
-      getCompletionRequirements(
-        lesson,
-        existingProgress
-      );
+const attachedResources = await Resource.find({
+  lesson: lesson._id,
+  course: lesson.course,
+});
 
-    // Never allow an unrecorded live lesson or unavailable
-    // lesson to use the reading completion pathway.
+const requirements =
+  await getFullCompletionRequirements({
+    lesson,
+    progress: existingProgress,
+    resources: attachedResources,
+  });
 
-    if (requirements.type === "unavailable") {
-      return sendResponse(
-        res,
-        409,
-        requirements.reason
-      );
-    }
+// Unavailable lessons cannot be completed.
+if (requirements.type === "unavailable") {
+  return sendResponse(
+    res,
+    409,
+    requirements.reason
+  );
+}
 
-    if (requirements.type === "live_attendance") {
-      return sendResponse(
-        res,
-        409,
-        requirements.reason
-      );
-    }
+// Unrecorded live lessons require attendance verification.
+if (requirements.type === "live_attendance") {
+  return sendResponse(
+    res,
+    409,
+    requirements.reason
+  );
+}
 
-    if (requirements.type === "video") {
-      if (requirements.totalDuration <= 0) {
-        return sendResponse(
-          res,
-          400,
-          "This video lesson has an invalid duration configuration"
-        );
+// Check the lesson's own completion requirements.
+if (requirements.type === "video") {
+  if (requirements.totalDuration <= 0) {
+    return sendResponse(
+      res,
+      400,
+      "This video lesson has an invalid duration configuration"
+    );
+  }
+
+  if (
+    requirements.watchedPercentage <
+    VIDEO_COMPLETION_THRESHOLD
+  ) {
+    return sendResponse(
+      res,
+      403,
+      `Watch at least ${VIDEO_COMPLETION_THRESHOLD}% of this video before completing the lesson`,
+      {
+        completionRequirements: requirements,
       }
+    );
+  }
+} else if (requirements.type === "reading") {
+  if (
+    !requirements.canComplete &&
+    (
+      requirements.activeSeconds <
+        requirements.requiredSeconds ||
+      !requirements.reachedEnd
+    )
+  ) {
+    return sendResponse(
+      res,
+      403,
+      "Continue reading until you reach the end and meet the minimum reading time",
+      {
+        completionRequirements: requirements,
+      }
+    );
+  }
+}
 
-      if (!requirements.canComplete) {
-        return sendResponse(
-          res,
-          403,
-          `Watch at least ${VIDEO_COMPLETION_THRESHOLD}% of this video before completing the lesson`,
-          {
-            completionRequirements: requirements,
-          }
-        );
-      }
-    } else if (requirements.type === "reading") {
-      if (!requirements.canComplete) {
-        return sendResponse(
-          res,
-          403,
-          "Continue reading until you reach the end and meet the minimum reading time",
-          {
-            completionRequirements: requirements,
-          }
-        );
-      }
-    } else {
-      return sendResponse(
-        res,
-        409,
-        "This lesson does not have a supported completion method"
-      );
+// Every attached resource must also be completed.
+if (!requirements.resources.allCompleted) {
+  return sendResponse(
+    res,
+    403,
+    "Read every attached PDF resource before completing this lesson",
+    {
+      completionRequirements: requirements,
     }
+  );
+}
+
+// Final combined verification.
+if (!requirements.canComplete) {
+  return sendResponse(
+    res,
+    403,
+    "You have not met all lesson completion requirements",
+    {
+      completionRequirements: requirements,
+    }
+  );
+}
 
     const now = new Date();
 
@@ -1644,7 +2026,11 @@ export const updateProgress = asyncHandler(
       req.body?.activityType || ""
     ).toLowerCase();
 
-    if (!["video", "reading"].includes(activityType)) {
+    if (
+  !["video", "reading", "resource"].includes(
+    activityType
+  )
+) {
       return sendResponse(
         res,
         400,
@@ -1652,7 +2038,10 @@ export const updateProgress = asyncHandler(
       );
     }
 
-    if (activityType !== expectedType) {
+    if (
+  activityType !== "resource" &&
+  activityType !== expectedType
+) {
       return sendResponse(
         res,
         400,
@@ -1693,6 +2082,228 @@ export const updateProgress = asyncHandler(
         }
       );
     }
+
+// --------------------------------------------------------
+// RESOURCE PDF READING HEARTBEAT
+// --------------------------------------------------------
+
+if (activityType === "resource") {
+  const resourceId = req.body?.resourceId;
+  const currentPage = Number(req.body?.currentPage);
+
+  const isActive = req.body?.isActive === true;
+  const isVisible = req.body?.isVisible === true;
+
+  if (!isValidObjectId(resourceId)) {
+    return sendResponse(
+      res,
+      400,
+      "Invalid resource ID"
+    );
+  }
+
+  if (
+    !Number.isInteger(currentPage) ||
+    currentPage < 1
+  ) {
+    return sendResponse(
+      res,
+      400,
+      "Invalid PDF page position"
+    );
+  }
+
+  // The resource must belong to this exact lesson and course.
+  const resource = await Resource.findOne({
+    _id: resourceId,
+    lesson: lesson._id,
+    course: lesson.course,
+  });
+
+  if (!resource) {
+    return sendResponse(
+      res,
+      404,
+      "Resource not found in this lesson"
+    );
+  }
+
+  let metadata;
+
+  try {
+    metadata = await getVerifiedPdfMetadata(resource);
+  } catch (error) {
+    return sendResponse(
+      res,
+      error.statusCode || 422,
+      error.message
+    );
+  }
+
+  // Never trust the page count supplied by the browser.
+  if (currentPage > metadata.totalPages) {
+    return sendResponse(
+      res,
+      400,
+      "The requested page exceeds the verified PDF page count"
+    );
+  }
+
+  const existingReading =
+    progress.resourceReadings?.find((item) =>
+      sameId(item.resource, resource._id)
+    );
+
+  const previousHeartbeat =
+    existingReading?.lastHeartbeatAt || null;
+
+  const wasPreviouslyActive =
+    existingReading?.wasActive === true &&
+    existingReading?.wasVisible === true;
+
+  let creditedSeconds = 0;
+
+  if (previousHeartbeat && wasPreviouslyActive) {
+    const elapsedSeconds =
+      (now.getTime() -
+        new Date(previousHeartbeat).getTime()) /
+      1000;
+
+    if (
+      elapsedSeconds > 0 &&
+      elapsedSeconds <= MAX_HEARTBEAT_INTERVAL_SECONDS
+    ) {
+      creditedSeconds = Math.min(
+        elapsedSeconds,
+        MAX_HEARTBEAT_INTERVAL_SECONDS
+      );
+    }
+  }
+
+  creditedSeconds = roundSeconds(
+    Math.max(0, creditedSeconds)
+  );
+
+  const readingPercentage = Math.min(
+    100,
+    (currentPage / metadata.totalPages) * 100
+  );
+
+  const reachedEnd =
+    readingPercentage >=
+    RESOURCE_READING_END_THRESHOLD;
+
+  if (!existingReading) {
+    await Progress.updateOne(
+      {
+        _id: progress._id,
+        isCompleted: { $ne: true },
+        "resourceReadings.resource": {
+          $ne: resource._id,
+        },
+      },
+      {
+        $push: {
+          resourceReadings: {
+            resource: resource._id,
+            totalPages: metadata.totalPages,
+            requiredSeconds: metadata.requiredSeconds,
+            highestPage: currentPage,
+            readingPercentage: roundSeconds(
+              readingPercentage
+            ),
+            activeSeconds: 0,
+            lastHeartbeatAt: now,
+            wasActive: isActive,
+            wasVisible: isVisible,
+            reachedEnd,
+          },
+        },
+      }
+    );
+  } else {
+    const readingFilter = {
+      _id: progress._id,
+      isCompleted: { $ne: true },
+      resourceReadings: {
+        $elemMatch: {
+          resource: resource._id,
+          lastHeartbeatAt: previousHeartbeat,
+        },
+      },
+    };
+
+    await Progress.updateOne(
+      readingFilter,
+      {
+        $set: {
+          "resourceReadings.$.lastHeartbeatAt": now,
+          "resourceReadings.$.totalPages":
+            metadata.totalPages,
+          "resourceReadings.$.requiredSeconds":
+            metadata.requiredSeconds,
+          "resourceReadings.$.readingPercentage":
+            roundSeconds(readingPercentage),
+          "resourceReadings.$.wasActive": isActive,
+          "resourceReadings.$.wasVisible": isVisible,
+        },
+
+        $max: {
+          "resourceReadings.$.highestPage":
+            currentPage,
+        },
+
+        $inc: {
+          "resourceReadings.$.activeSeconds":
+            creditedSeconds,
+        },
+      }
+    );
+  }
+
+  const latestProgress =
+    await Progress.findById(progress._id);
+
+  if (!latestProgress) {
+    return sendResponse(
+      res,
+      404,
+      "Lesson progress not found"
+    );
+  }
+
+  const attachedResources = await Resource.find({
+    lesson: lesson._id,
+    course: lesson.course,
+  });
+
+  const completionRequirements =
+    await getFullCompletionRequirements({
+      lesson,
+      progress: latestProgress,
+      resources: attachedResources,
+    });
+
+  await Enrollment.findByIdAndUpdate(
+    access.enrollment._id,
+    {
+      $set: {
+        lastAccessedAt: now,
+        lastAccessedLesson: lesson._id,
+      },
+    }
+  );
+
+  return sendResponse(
+    res,
+    200,
+    "Resource reading progress updated",
+    {
+      progress: latestProgress,
+      completionRequirements,
+    }
+  );
+}
 
 
 

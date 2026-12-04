@@ -19,6 +19,12 @@ const resourceReadingSchema = new mongoose.Schema(
       min: 1,
     },
 
+    requiredSeconds: {
+      type: Number,
+      required: true,
+      min: 30,
+    },
+
     highestPage: {
       type: Number,
       default: 0,
@@ -41,6 +47,16 @@ const resourceReadingSchema = new mongoose.Schema(
     lastHeartbeatAt: {
       type: Date,
       default: null,
+    },
+
+    wasActive: {
+      type: Boolean,
+      default: false,
+    },
+
+    wasVisible: {
+      type: Boolean,
+      default: false,
     },
 
     reachedEnd: {

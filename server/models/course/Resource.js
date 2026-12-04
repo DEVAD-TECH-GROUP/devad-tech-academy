@@ -57,6 +57,23 @@ const resourceSchema = new mongoose.Schema(
     // ========================================================
 
     file: {
+
+pageCount: {
+  type: Number,
+  default: null,
+  min: 1,
+},
+
+readingRequiredSeconds: {
+  type: Number,
+  default: null,
+  min: 30,
+},
+
+pageCountVerifiedAt: {
+  type: Date,
+  default: null,
+},
       public_id: {
         type: String,
         required: true,
