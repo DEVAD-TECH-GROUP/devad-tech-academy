@@ -17,9 +17,63 @@ import { formatDate, formatTime } from "../../../utils/formatDate";
 
 import LessonContent from "./LessonContent";
 
-// ------------------------------------------------------------
+// ============================================================
+// RESPONSE NORMALIZATION
+// ============================================================
+
+const normalizeLesson = (lesson = {}) => ({
+  ...lesson,
+  locked: lesson.isLocked === true || lesson.locked === true,
+  completed: lesson.isCompleted === true || lesson.completed === true,
+});
+
+const normalizeModule = (module = {}) => ({
+  ...module,
+  locked: module.isLocked === true || module.locked === true,
+  lessons: (module.lessons || []).map(normalizeLesson),
+});
+
+const normalizeCurriculum = (result = {}) => {
+  const modules = Array.isArray(result.curriculum)
+    ? result.curriculum.map(normalizeModule)
+    : Array.isArray(result.modules)
+      ? result.modules.map(normalizeModule)
+      : [];
+
+  const resumeLesson =
+    result.resumeLesson && typeof result.resumeLesson === "object"
+      ? result.resumeLesson
+      : null;
+
+  const progress =
+    typeof result.progress === "object" && result.progress !== null
+      ? (result.progress.percentage ?? 0)
+      : Number(result.progress ?? 0);
+
+  return {
+    ...result,
+    modules,
+    resumeLessonId: result.resumeLessonId || resumeLesson?._id || null,
+    completedLessons: Number(
+      result.completedLessons ??
+        result.progress?.completedLessons ??
+        result.enrollment?.totalLessonsCompleted ??
+        0,
+    ),
+    totalLessons: Number(
+      result.totalLessons ??
+        result.progress?.totalLessons ??
+        result.course?.totalLessons ??
+        0,
+    ),
+    progress,
+    liveClasses: Array.isArray(result.liveClasses) ? result.liveClasses : [],
+  };
+};
+
+// ============================================================
 // SIDEBAR
-// ------------------------------------------------------------
+// ============================================================
 
 function CurriculumSidebar({ modules = [], activeLessonId, onSelect }) {
   return (
@@ -39,22 +93,24 @@ function CurriculumSidebar({ modules = [], activeLessonId, onSelect }) {
           <div className="space-y-0.5">
             {(module.lessons || []).map((lesson) => {
               const active = lesson._id === activeLessonId;
+              const locked = lesson.locked || module.locked;
 
               return (
                 <button
                   key={lesson._id}
                   type="button"
+                  disabled={locked}
                   onClick={() => onSelect(lesson)}
                   className={`w-full text-left flex items-center gap-2 rounded-xl px-2 py-2 text-xs transition ${
                     active
                       ? "bg-accent/10 text-accent font-semibold"
-                      : lesson.locked
-                        ? "text-muted/60 hover:bg-surfaceHigh"
+                      : locked
+                        ? "text-muted/60 cursor-not-allowed"
                         : "text-muted hover:bg-surfaceHigh hover:text-text"
                   }`}
                 >
                   <span className="w-4 shrink-0 text-center">
-                    {lesson.locked ? "🔒" : lesson.completed ? "✓" : "○"}
+                    {locked ? "🔒" : lesson.completed ? "✓" : "○"}
                   </span>
 
                   <span className="flex-1 truncate">{lesson.title}</span>
@@ -70,7 +126,7 @@ function CurriculumSidebar({ modules = [], activeLessonId, onSelect }) {
 
             {(!module.lessons || module.lessons.length === 0) && (
               <p className="px-2 py-1 text-[11px] text-muted">
-                No lessons yet.
+                No published lessons yet.
               </p>
             )}
           </div>
@@ -80,9 +136,9 @@ function CurriculumSidebar({ modules = [], activeLessonId, onSelect }) {
   );
 }
 
-// ------------------------------------------------------------
+// ============================================================
 // LIVE CLASSES
-// ------------------------------------------------------------
+// ============================================================
 
 function LiveClassesPanel({ liveClasses = [] }) {
   if (!liveClasses.length) return null;
@@ -125,9 +181,9 @@ function LiveClassesPanel({ liveClasses = [] }) {
   );
 }
 
-// ------------------------------------------------------------
+// ============================================================
 // LOADING
-// ------------------------------------------------------------
+// ============================================================
 
 function LessonPlayerSkeleton() {
   return (
@@ -139,13 +195,12 @@ function LessonPlayerSkeleton() {
   );
 }
 
-// ------------------------------------------------------------
+// ============================================================
 // PAGE
-// ------------------------------------------------------------
+// ============================================================
 
 export default function LessonPlayer() {
   const { id: courseId, lessonId } = useParams();
-
   const navigate = useNavigate();
 
   // ----------------------------------------------------------
@@ -153,15 +208,11 @@ export default function LessonPlayer() {
   // ----------------------------------------------------------
 
   const [curriculum, setCurriculum] = useState(null);
-
   const [loadingCurriculum, setLoadingCurriculum] = useState(true);
-
   const [curriculumError, setCurriculumError] = useState("");
 
   const [lessonData, setLessonData] = useState(null);
-
   const [loadingLesson, setLoadingLesson] = useState(false);
-
   const [lessonError, setLessonError] = useState("");
 
   const [completing, setCompleting] = useState(false);
@@ -183,17 +234,27 @@ export default function LessonPlayer() {
       setLessonError("");
 
       try {
+        if (!courseId) {
+          throw new Error("Course ID is missing.");
+        }
+
         const response = await getCurriculum(courseId);
 
         if (!mounted) return;
 
         const result = getResponseData(response);
 
-        if (!result || !Array.isArray(result.modules)) {
+        if (!result || typeof result !== "object") {
           throw new Error("Invalid course curriculum response.");
         }
 
-        setCurriculum(result);
+        const normalized = normalizeCurriculum(result);
+
+        if (!Array.isArray(normalized.modules)) {
+          throw new Error("Course modules could not be loaded.");
+        }
+
+        setCurriculum(normalized);
       } catch (error) {
         if (!mounted) return;
 
@@ -226,14 +287,14 @@ export default function LessonPlayer() {
         ...lesson,
         moduleId: module._id,
         moduleTitle: module.title,
-        moduleLocked: Boolean(module.locked),
-        moduleLockedMessage: module.lockedMessage,
+        moduleLocked: module.locked === true,
+        moduleLockedMessage: module.lockedMessage || null,
       })),
     );
   }, [curriculum]);
 
   // ----------------------------------------------------------
-  // FIND ACTIVE LESSON
+  // ACTIVE LESSON
   // ----------------------------------------------------------
 
   const activeLesson = useMemo(() => {
@@ -241,7 +302,7 @@ export default function LessonPlayer() {
   }, [flatLessons, lessonId]);
 
   // ----------------------------------------------------------
-  // FIRST AVAILABLE LESSON
+  // FIRST UNLOCKED LESSON
   // ----------------------------------------------------------
 
   const firstUnlockedLesson = useMemo(() => {
@@ -277,7 +338,7 @@ export default function LessonPlayer() {
   // ----------------------------------------------------------
 
   useEffect(() => {
-    if (isStart || !curriculum) {
+    if (isStart || !curriculum || !lessonId) {
       return undefined;
     }
 
@@ -285,17 +346,18 @@ export default function LessonPlayer() {
 
     setLessonData(null);
     setLessonError("");
-    setLoadingLesson(false);
 
-    // Ensure the lesson belongs to this course.
+    // The requested lesson must belong to this course.
     if (!activeLesson) {
+      setLoadingLesson(false);
       setLessonError("This lesson is not available in this course.");
 
       return undefined;
     }
 
-    // Never request locked lessons.
+    // Do not request locked lessons.
     if (activeLesson.locked || activeLesson.moduleLocked) {
+      setLoadingLesson(false);
       return undefined;
     }
 
@@ -316,7 +378,9 @@ export default function LessonPlayer() {
         setLessonData({
           lesson: result.lesson,
           progress: result.progress || null,
-          completed: Boolean(result.progress?.isCompleted),
+          completed: Boolean(
+            result.progress?.isCompleted || activeLesson.completed,
+          ),
         });
       } catch (error) {
         if (!mounted) return;
@@ -346,7 +410,9 @@ export default function LessonPlayer() {
 
   const goToLesson = useCallback(
     (lesson) => {
-      if (!lesson?._id) return;
+      if (!lesson?._id || lesson.locked || lesson.moduleLocked) {
+        return;
+      }
 
       navigate(`/student/courses/${courseId}/lesson/${lesson._id}`);
     },
@@ -387,10 +453,9 @@ export default function LessonPlayer() {
 
       try {
         const response = await completeLesson(currentId);
-
         const result = getResponseData(response);
 
-        // Update the active lesson.
+        // Update active lesson state.
         setLessonData((current) => {
           if (!current || current.lesson._id !== currentId) {
             return current;
@@ -416,7 +481,11 @@ export default function LessonPlayer() {
             ...module,
             lessons: (module.lessons || []).map((lesson) =>
               lesson._id === currentId
-                ? { ...lesson, completed: true }
+                ? {
+                    ...lesson,
+                    completed: true,
+                    isCompleted: true,
+                  }
                 : lesson,
             ),
           }));
@@ -425,11 +494,22 @@ export default function LessonPlayer() {
             .flatMap((module) => module.lessons || [])
             .filter((lesson) => lesson.completed).length;
 
+          const totalLessons = modules.reduce(
+            (total, module) => total + (module.lessons || []).length,
+            0,
+          );
+
           return {
             ...current,
             modules,
             completedLessons,
-            progress: result?.courseProgress ?? current.progress,
+            totalLessons,
+            progress:
+              result?.courseProgress?.percentage ??
+              result?.courseProgress ??
+              (totalLessons > 0
+                ? Math.round((completedLessons / totalLessons) * 100)
+                : 0),
           };
         });
 
@@ -451,17 +531,17 @@ export default function LessonPlayer() {
     [completing, lessonData],
   );
 
-  // ----------------------------------------------------------
+  // ==========================================================
   // RENDER: LOADING
-  // ----------------------------------------------------------
+  // ==========================================================
 
   if (loadingCurriculum || (isStart && curriculum && startLessonId)) {
     return <LessonPlayerSkeleton />;
   }
 
-  // ----------------------------------------------------------
+  // ==========================================================
   // RENDER: CURRICULUM ERROR
-  // ----------------------------------------------------------
+  // ==========================================================
 
   if (curriculumError) {
     return (
@@ -475,25 +555,69 @@ export default function LessonPlayer() {
     );
   }
 
-  // ----------------------------------------------------------
-  // RENDER: NO AVAILABLE LESSONS
-  // ----------------------------------------------------------
+  // ==========================================================
+  // RENDER: NO CURRICULUM
+  // ==========================================================
 
-  if (!curriculum || !firstUnlockedLesson) {
+  if (!curriculum) {
     return (
       <EmptyState
         icon="📚"
-        title="No lessons available yet"
-        message="There are no unlocked lessons in this course right now. If you are paying in installments, complete your next payment to unlock additional content."
+        title="Course curriculum unavailable"
+        message="The course curriculum could not be loaded."
         action={() => navigate(`/student/courses/${courseId}`)}
         actionLabel="Back to course"
       />
     );
   }
 
-  // ----------------------------------------------------------
-  // LOCKED MODULE
-  // ----------------------------------------------------------
+  // ==========================================================
+  // RENDER: NO AVAILABLE LESSONS
+  // ==========================================================
+
+  if (!firstUnlockedLesson) {
+    return (
+      <div className="space-y-5 fi">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <button
+              type="button"
+              onClick={() => navigate(`/student/courses/${courseId}`)}
+              className="text-xs text-muted hover:text-text transition"
+            >
+              ← Back to course
+            </button>
+
+            <h1 className="dsp text-lg font-bold text-text mt-1">
+              {curriculum.course?.title || "Course lessons"}
+            </h1>
+          </div>
+        </div>
+
+        <EmptyState
+          icon="📚"
+          title="No lessons available yet"
+          message={
+            curriculum.totalLessons === 0
+              ? "This course does not currently have any published lessons available to students. Please check back later."
+              : "There are no unlocked lessons in this course right now. If you are paying in installments, complete your next payment to unlock additional content."
+          }
+          action={() => navigate(`/student/courses/${courseId}`)}
+          actionLabel="Back to course"
+        />
+
+        <CurriculumSidebar
+          modules={curriculum.modules}
+          activeLessonId={lessonId}
+          onSelect={goToLesson}
+        />
+      </div>
+    );
+  }
+
+  // ==========================================================
+  // LOCKED LESSON
+  // ==========================================================
 
   const lockedModule =
     activeLesson?.locked || activeLesson?.moduleLocked
@@ -502,15 +626,13 @@ export default function LessonPlayer() {
         )
       : null;
 
-  // ----------------------------------------------------------
+  // ==========================================================
   // RENDER
-  // ----------------------------------------------------------
+  // ==========================================================
 
   return (
     <div className="space-y-5 fi">
-      {/* ---------------------------------------------------- */}
       {/* HEADER */}
-      {/* ---------------------------------------------------- */}
 
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
@@ -530,8 +652,7 @@ export default function LessonPlayer() {
         <div className="w-full sm:w-64">
           <div className="flex items-center justify-between text-xs mb-1.5">
             <span className="text-muted">
-              {curriculum.completedLessons || 0} of{" "}
-              {curriculum.totalLessons || 0} lessons
+              {curriculum.completedLessons} of {curriculum.totalLessons} lessons
             </span>
 
             <span className="font-semibold text-text">
@@ -547,16 +668,12 @@ export default function LessonPlayer() {
         </div>
       </div>
 
-      {/* ---------------------------------------------------- */}
       {/* CONTENT LAYOUT */}
-      {/* ---------------------------------------------------- */}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
         {/* MAIN CONTENT */}
 
         <div className="lg:col-span-2 space-y-4 min-w-0">
-          {/* LOCKED LESSON */}
-
           {lockedModule ? (
             <div className="bg-surface border border-yellow-500/30 rounded-2xl p-8 text-center">
               <p className="text-3xl mb-2">🔒</p>
@@ -672,7 +789,7 @@ export default function LessonPlayer() {
             onSelect={goToLesson}
           />
 
-          <LiveClassesPanel liveClasses={curriculum.liveClasses || []} />
+          <LiveClassesPanel liveClasses={curriculum.liveClasses} />
         </aside>
       </div>
     </div>

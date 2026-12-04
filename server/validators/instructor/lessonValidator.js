@@ -1,3 +1,4 @@
+
 import Joi from "joi";
 
 // ============================================================
@@ -7,11 +8,13 @@ import Joi from "joi";
 export const createLessonValidator = (data) => {
   const schema = Joi.object({
     title: Joi.string()
+      .trim()
       .min(3)
       .max(100)
       .required(),
 
     description: Joi.string()
+      .trim()
       .max(500)
       .allow("")
       .optional(),
@@ -35,6 +38,7 @@ export const createLessonValidator = (data) => {
       .default(0),
 
     order: Joi.number()
+      .integer()
       .min(0)
       .required(),
 
@@ -48,6 +52,7 @@ export const createLessonValidator = (data) => {
 
   return schema.validate(data, {
     abortEarly: false,
+    stripUnknown: true,
   });
 };
 
@@ -58,11 +63,13 @@ export const createLessonValidator = (data) => {
 export const updateLessonValidator = (data) => {
   const schema = Joi.object({
     title: Joi.string()
+      .trim()
       .min(3)
       .max(100)
       .optional(),
 
     description: Joi.string()
+      .trim()
       .max(500)
       .allow("")
       .optional(),
@@ -86,6 +93,7 @@ export const updateLessonValidator = (data) => {
       .optional(),
 
     order: Joi.number()
+      .integer()
       .min(0)
       .optional(),
 
@@ -95,9 +103,10 @@ export const updateLessonValidator = (data) => {
     notes: Joi.string()
       .allow("")
       .optional(),
-  });
+  }).min(1);
 
   return schema.validate(data, {
     abortEarly: false,
+    stripUnknown: true,
   });
 };

@@ -25,14 +25,11 @@ import { RESOURCE_TYPES } from "../../utils/constants.js";
 const isValidObjectId = (id) =>
   mongoose.Types.ObjectId.isValid(id);
 
-
 const getUploadedPublicId = (file) =>
   file?.public_id || file?.filename || null;
 
-
 const getUploadedFileUrl = (file) =>
   file?.path || file?.secure_url || file?.url || null;
-
 
 const getFileFormat = (file) => {
   if (file?.format) {
@@ -40,19 +37,17 @@ const getFileFormat = (file) => {
   }
 
   const filename = file?.originalname || "";
-
   const match = filename.match(/\.([a-zA-Z0-9]+)$/);
 
   return match ? match[1].toLowerCase() : null;
 };
 
-
 /**
  * Verify the actual Cloudinary delivery URL.
  *
  * Expected URL structure:
- * /video/authenticated/upload/...
- * /raw/authenticated/upload/...
+ * /video/authenticated/s--SIGNATURE--/upload/...
+ * /raw/authenticated/s--SIGNATURE--/upload/...
  *
  * Do not trust database metadata or req.file.resource_type
  * as proof that an asset is protected.
@@ -87,15 +82,12 @@ const verifyCloudinaryDelivery = (
       return false;
     }
 
-    // Must use authenticated delivery.
     if (
       segments[resourceIndex + 1] !== "authenticated"
     ) {
       return false;
     }
 
-    // Authenticated Cloudinary delivery URLs contain
-    // a signed delivery component.
     const signature = segments[resourceIndex + 2];
 
     if (
@@ -110,7 +102,6 @@ const verifyCloudinaryDelivery = (
     return false;
   }
 };
-
 
 const inferResourceType = (filename) => {
   const extension = filename
@@ -137,8 +128,10 @@ const inferResourceType = (filename) => {
   }
 };
 
-
-const getInstructorCourse = async (moduleId, instructorId) => {
+const getInstructorCourse = async (
+  moduleId,
+  instructorId
+) => {
   const module = await Module.findById(moduleId);
 
   if (!module) {
@@ -167,8 +160,10 @@ const getInstructorCourse = async (moduleId, instructorId) => {
   return { module, course };
 };
 
-
-const getInstructorLesson = async (lessonId, instructorId) => {
+const getInstructorLesson = async (
+  lessonId,
+  instructorId
+) => {
   const lesson = await Lesson.findById(lessonId);
 
   if (!lesson) {
@@ -196,7 +191,6 @@ const getInstructorLesson = async (lessonId, instructorId) => {
 
   return { lesson, course };
 };
-
 
 // ============================================================
 // GET LESSONS
@@ -244,7 +238,6 @@ export const getLessons = asyncHandler(async (req, res) => {
     lessons
   );
 });
-
 
 // ============================================================
 // GET SINGLE LESSON
@@ -300,7 +293,6 @@ export const getLesson = asyncHandler(async (req, res) => {
   );
 });
 
-
 // ============================================================
 // CREATE LESSON
 // ============================================================
@@ -337,10 +329,11 @@ export const createLesson = asyncHandler(async (req, res) => {
     );
   }
 
-  const { course } = result;
+  const { module, course } = result;
 
   const lessonCount = await Lesson.countDocuments({
-    module: moduleId,
+    course: course._id,
+    module: module._id,
   });
 
   const {
@@ -348,16 +341,24 @@ export const createLesson = asyncHandler(async (req, res) => {
     ...lessonData
   } = value;
 
+  // Lessons inherit publication from their parent module
+  // and course. Instructors do not publish lessons separately.
+  const shouldPublish =
+    module.isPublished === true &&
+    course.status === "published";
+
   const lesson = await Lesson.create({
     ...lessonData,
 
-    module: moduleId,
+    module: module._id,
     course: course._id,
 
     order:
       value.order !== undefined
         ? value.order
         : lessonCount,
+
+    isPublished: shouldPublish,
 
     video: {
       duration:
@@ -368,7 +369,10 @@ export const createLesson = asyncHandler(async (req, res) => {
   });
 
   await Module.updateOne(
-    { _id: moduleId },
+    {
+      _id: module._id,
+      course: course._id,
+    },
     {
       $inc: {
         totalLessons: 1,
@@ -377,7 +381,9 @@ export const createLesson = asyncHandler(async (req, res) => {
   );
 
   await Course.updateOne(
-    { _id: course._id },
+    {
+      _id: course._id,
+    },
     {
       $inc: {
         totalLessons: 1,
@@ -392,7 +398,6 @@ export const createLesson = asyncHandler(async (req, res) => {
     lesson
   );
 });
-
 
 // ============================================================
 // UPDATE LESSON
@@ -409,6 +414,20 @@ export const updateLesson = asyncHandler(async (req, res) => {
       res,
       400,
       "Invalid module or lesson ID"
+    );
+  }
+
+  // Lesson publication is controlled by its parent module.
+  if (
+    Object.prototype.hasOwnProperty.call(
+      req.body,
+      "isPublished"
+    )
+  ) {
+    return sendResponse(
+      res,
+      400,
+      "Lesson publication is controlled by its parent module"
     );
   }
 
@@ -473,21 +492,12 @@ export const updateLesson = asyncHandler(async (req, res) => {
   );
 });
 
-
-// ============================================================
-// DELETE LESSON
-// ============================================================
-
 // ============================================================
 // DELETE LESSON
 // ============================================================
 
 export const deleteLesson = asyncHandler(async (req, res) => {
   const { moduleId, id } = req.params;
-
-  // ----------------------------------------------------------
-  // VALIDATE IDS
-  // ----------------------------------------------------------
 
   if (
     !isValidObjectId(moduleId) ||
@@ -499,10 +509,6 @@ export const deleteLesson = asyncHandler(async (req, res) => {
       "Invalid module or lesson ID"
     );
   }
-
-  // ----------------------------------------------------------
-  // VERIFY INSTRUCTOR OWNERSHIP
-  // ----------------------------------------------------------
 
   const result = await getInstructorCourse(
     moduleId,
@@ -519,10 +525,6 @@ export const deleteLesson = asyncHandler(async (req, res) => {
 
   const { course } = result;
 
-  // ----------------------------------------------------------
-  // FIND LESSON
-  // ----------------------------------------------------------
-
   const lesson = await Lesson.findOne({
     _id: id,
     module: moduleId,
@@ -537,10 +539,7 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     );
   }
 
-  // ----------------------------------------------------------
-  // PROTECT HISTORICAL LEARNING RECORDS
-  // ----------------------------------------------------------
-
+  // Protect historical student learning records.
   const [hasEnrollment, hasProgress] = await Promise.all([
     Enrollment.exists({
       course: course._id,
@@ -559,29 +558,22 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     );
   }
 
-  // ----------------------------------------------------------
-  // DELETE ASSOCIATED RESOURCE RECORDS
-  // ----------------------------------------------------------
-
+  // Delete associated resource records.
   await Resource.deleteMany({
     lesson: lesson._id,
   });
 
-  // ----------------------------------------------------------
-  // DELETE LESSON
-  // ----------------------------------------------------------
-
   await Lesson.deleteOne({
     _id: lesson._id,
+    module: moduleId,
+    course: course._id,
   });
 
-  // ----------------------------------------------------------
-  // DECREMENT MODULE LESSON COUNTER SAFELY
-  // ----------------------------------------------------------
-
+  // Decrement module lesson counter safely.
   await Module.updateOne(
     {
       _id: moduleId,
+      course: course._id,
       totalLessons: { $gt: 0 },
     },
     {
@@ -591,10 +583,7 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     }
   );
 
-  // ----------------------------------------------------------
-  // DECREMENT COURSE LESSON COUNTER SAFELY
-  // ----------------------------------------------------------
-
+  // Decrement course lesson counter safely.
   await Course.updateOne(
     {
       _id: course._id,
@@ -607,17 +596,12 @@ export const deleteLesson = asyncHandler(async (req, res) => {
     }
   );
 
-  // ----------------------------------------------------------
-  // SUCCESS RESPONSE
-  // ----------------------------------------------------------
-
   return sendResponse(
     res,
     200,
     "Lesson and its associated resource records deleted successfully"
   );
 });
-
 
 // ============================================================
 // UPLOAD VIDEO
@@ -661,10 +645,7 @@ export const uploadVideo = asyncHandler(async (req, res) => {
     );
   }
 
-  // Verify actual Cloudinary URL delivery configuration.
-  if (
-    !verifyCloudinaryDelivery(videoUrl, "video")
-  ) {
+  if (!verifyCloudinaryDelivery(videoUrl, "video")) {
     return sendResponse(
       res,
       502,
@@ -714,7 +695,6 @@ export const uploadVideo = asyncHandler(async (req, res) => {
   );
 });
 
-
 // ============================================================
 // UPLOAD RESOURCE
 // ============================================================
@@ -757,10 +737,7 @@ export const uploadResource = asyncHandler(async (req, res) => {
     );
   }
 
-  // Verify actual Cloudinary URL delivery configuration.
-  if (
-    !verifyCloudinaryDelivery(fileUrl, "raw")
-  ) {
+  if (!verifyCloudinaryDelivery(fileUrl, "raw")) {
     return sendResponse(
       res,
       502,
@@ -834,17 +811,24 @@ export const uploadResource = asyncHandler(async (req, res) => {
   });
 
   try {
-    await Lesson.updateOne(
-      { _id: lesson._id },
+    const attachmentResult = await Lesson.updateOne(
+      {
+        _id: lesson._id,
+        course: course._id,
+      },
       {
         $addToSet: {
           resources: resource._id,
         },
       }
     );
+
+    if (attachmentResult.matchedCount === 0) {
+      throw new Error(
+        "Lesson no longer exists; resource attachment failed"
+      );
+    }
   } catch (error) {
-    // Avoid leaving a resource database record unattached
-    // if the lesson reference update fails.
     await Resource.deleteOne({
       _id: resource._id,
     });

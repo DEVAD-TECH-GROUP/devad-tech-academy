@@ -312,7 +312,10 @@ export const updateModule = asyncHandler(async (req, res) => {
     accessStage,
   } = req.body;
 
-  // Update title.
+  // ============================================================
+  // UPDATE TITLE
+  // ============================================================
+
   if (title !== undefined) {
     if (
       typeof title !== "string" ||
@@ -329,7 +332,10 @@ export const updateModule = asyncHandler(async (req, res) => {
     module.title = title.trim();
   }
 
-  // Update description.
+  // ============================================================
+  // UPDATE DESCRIPTION
+  // ============================================================
+
   if (description !== undefined) {
     if (
       description !== null &&
@@ -359,7 +365,10 @@ export const updateModule = asyncHandler(async (req, res) => {
         : null;
   }
 
-  // Update order.
+  // ============================================================
+  // UPDATE ORDER
+  // ============================================================
+
   if (order !== undefined) {
     const parsedOrder = Number(order);
 
@@ -374,7 +383,10 @@ export const updateModule = asyncHandler(async (req, res) => {
     module.order = parsedOrder;
   }
 
-  // Update access stage.
+  // ============================================================
+  // UPDATE ACCESS STAGE
+  // ============================================================
+
   if (accessStage !== undefined) {
     const stageValidation = validateAccessStage(
       course,
@@ -388,7 +400,10 @@ export const updateModule = asyncHandler(async (req, res) => {
     module.accessStage = stageValidation.value;
   }
 
-  // Update publication status.
+  // ============================================================
+  // VALIDATE PUBLICATION STATUS
+  // ============================================================
+
   if (isPublished !== undefined) {
     if (typeof isPublished !== "boolean") {
       return sendResponse(
@@ -398,16 +413,64 @@ export const updateModule = asyncHandler(async (req, res) => {
       );
     }
 
+    if (isPublished && course.status !== "published") {
+      return sendResponse(
+        res,
+        409,
+        "Publish the course before publishing its modules"
+      );
+    }
+
     module.isPublished = isPublished;
   }
 
-  await module.save();
+  // ============================================================
+  // SAVE MODULE AND SYNCHRONIZE LESSONS
+  // ============================================================
+
+  const session = await mongoose.startSession();
+
+  try {
+    await session.withTransaction(async () => {
+      await module.save({ session });
+
+      if (isPublished !== undefined) {
+        await Lesson.updateMany(
+          {
+            course: course._id,
+            module: module._id,
+          },
+          {
+            $set: {
+              isPublished,
+            },
+          },
+          { session }
+        );
+      }
+    });
+  } finally {
+    await session.endSession();
+  }
+
+  // ============================================================
+  // RETURN UPDATED MODULE
+  // ============================================================
+
+  const updatedModule = await Module.findOne({
+    _id: module._id,
+    course: course._id,
+  });
 
   return sendResponse(
     res,
     200,
-    "Module updated successfully",
-    module
+    isPublished === true
+      ? "Module and its lessons published successfully"
+      : isPublished === false
+        ? "Module and its lessons unpublished successfully"
+        : "Module updated successfully",
+    updatedModule
   );
 });
 
