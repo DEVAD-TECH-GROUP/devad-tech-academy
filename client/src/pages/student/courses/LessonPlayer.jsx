@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { toast } from "react-hot-toast";
 
@@ -207,6 +207,11 @@ export default function LessonPlayer() {
 
   const [completing, setCompleting] = useState(false);
 
+  // Prevent duplicate completion requests, even if multiple
+  // heartbeat responses arrive before React updates state.
+  const completionInFlightRef = useRef(false);
+  const completedLessonIdsRef = useRef(new Set());
+
   const isStart = lessonId === "start";
 
   // ----------------------------------------------------------
@@ -239,6 +244,15 @@ export default function LessonPlayer() {
         }
 
         const normalized = normalizeCurriculum(result);
+
+        // Restore completed lesson IDs from the curriculum.
+        const completedIds = normalized.modules.flatMap((module) =>
+          (module.lessons || [])
+            .filter((lesson) => lesson.completed)
+            .map((lesson) => lesson._id),
+        );
+
+        completedLessonIdsRef.current = new Set(completedIds);
 
         setCurriculum(normalized);
       } catch (error) {
@@ -333,7 +347,6 @@ export default function LessonPlayer() {
     setLessonData(null);
     setLessonError("");
 
-    // Requested lesson must belong to this course.
     if (!activeLesson) {
       setLoadingLesson(false);
       setLessonError("This lesson is not available in this course.");
@@ -361,12 +374,16 @@ export default function LessonPlayer() {
           throw new Error("Lesson information was not returned.");
         }
 
+        const isCompleted = Boolean(
+          result.progress?.isCompleted ||
+          activeLesson.completed ||
+          completedLessonIdsRef.current.has(lessonId),
+        );
+
         setLessonData({
           lesson: result.lesson,
           progress: result.progress || null,
-          completed: Boolean(
-            result.progress?.isCompleted || activeLesson.completed,
-          ),
+          completed: isCompleted,
         });
       } catch (error) {
         if (!mounted) return;
@@ -424,97 +441,112 @@ export default function LessonPlayer() {
   }, [flatLessons, lessonId]);
 
   // ----------------------------------------------------------
-  // MARK LESSON COMPLETE
+  // AUTOMATIC LESSON COMPLETION
   // ----------------------------------------------------------
 
-  const markComplete = useCallback(
-    async ({ silent = false } = {}) => {
-      if (completing || !lessonData || lessonData.completed) {
-        return;
-      }
+  const handleCompletionReady = useCallback(async () => {
+    if (!lessonData?.lesson?._id) return false;
 
-      const currentId = lessonData.lesson._id;
+    const currentId = lessonData.lesson._id;
 
-      setCompleting(true);
+    if (
+      lessonData.completed ||
+      completedLessonIdsRef.current.has(currentId) ||
+      completionInFlightRef.current
+    ) {
+      return false;
+    }
 
-      try {
-        const response = await completeLesson(currentId);
-        const result = getResponseData(response);
+    completionInFlightRef.current = true;
+    setCompleting(true);
 
-        // Update active lesson.
-        setLessonData((current) => {
-          if (!current || current.lesson._id !== currentId) {
-            return current;
-          }
+    try {
+      const response = await completeLesson(currentId);
+      const result = getResponseData(response);
 
-          return {
-            ...current,
-            completed: true,
-            progress: current.progress
+      // Mark this lesson as completed immediately to prevent
+      // additional completion attempts.
+      completedLessonIdsRef.current.add(currentId);
+
+      // Update active lesson.
+      setLessonData((current) => {
+        if (!current || current.lesson._id !== currentId) {
+          return current;
+        }
+
+        return {
+          ...current,
+          completed: true,
+          progress: current.progress
+            ? {
+                ...current.progress,
+                isCompleted: true,
+                completedAt:
+                  result?.progress?.completedAt || current.progress.completedAt,
+              }
+            : {
+                isCompleted: true,
+              },
+        };
+      });
+
+      // Update curriculum completion state.
+      setCurriculum((current) => {
+        if (!current) return current;
+
+        const modules = current.modules.map((module) => ({
+          ...module,
+          lessons: (module.lessons || []).map((lesson) =>
+            lesson._id === currentId
               ? {
-                  ...current.progress,
+                  ...lesson,
+                  completed: true,
                   isCompleted: true,
                 }
-              : current.progress,
-          };
-        });
+              : lesson,
+          ),
+        }));
 
-        // Update curriculum completion state.
-        setCurriculum((current) => {
-          if (!current) return current;
+        const allLessons = modules.flatMap((module) => module.lessons || []);
 
-          const modules = current.modules.map((module) => ({
-            ...module,
-            lessons: (module.lessons || []).map((lesson) =>
-              lesson._id === currentId
-                ? {
-                    ...lesson,
-                    completed: true,
-                    isCompleted: true,
-                  }
-                : lesson,
-            ),
-          }));
+        const completedLessons = allLessons.filter(
+          (lesson) => lesson.completed,
+        ).length;
 
-          const allLessons = modules.flatMap((module) => module.lessons || []);
+        const totalLessons = allLessons.length;
 
-          const completedLessons = allLessons.filter(
-            (lesson) => lesson.completed,
-          ).length;
+        const returnedPercentage = result?.courseProgress?.percentage;
 
-          const totalLessons = allLessons.length;
+        return {
+          ...current,
+          modules,
+          completedLessons,
+          totalLessons,
+          progress: Number.isFinite(Number(returnedPercentage))
+            ? Number(returnedPercentage)
+            : totalLessons > 0
+              ? Math.round((completedLessons / totalLessons) * 100)
+              : 0,
+        };
+      });
 
-          return {
-            ...current,
-            modules,
-            completedLessons,
-            totalLessons,
-            progress:
-              result?.courseProgress?.percentage ??
-              result?.courseProgress ??
-              (totalLessons > 0
-                ? Math.round((completedLessons / totalLessons) * 100)
-                : 0),
-          };
-        });
+      toast.success(
+        result?.courseCompleted ? "Course completed! 🎉" : "Lesson completed!",
+      );
 
-        toast.success(
-          result?.courseCompleted
-            ? "Course completed! 🎉"
-            : "Lesson completed!",
-        );
-      } catch (error) {
-        if (!silent) {
-          toast.error(
-            error.response?.data?.message || "Could not complete this lesson.",
-          );
-        }
-      } finally {
-        setCompleting(false);
-      }
-    },
-    [completing, lessonData],
-  );
+      return true;
+    } catch (error) {
+      toast.error(
+        error.response?.data?.message ||
+          "Could not complete this lesson. Please continue learning and try again.",
+      );
+
+      return false;
+    } finally {
+      completionInFlightRef.current = false;
+      setCompleting(false);
+    }
+  }, [lessonData]);
 
   // ==========================================================
   // RENDER: LOADING
@@ -719,6 +751,12 @@ export default function LessonPlayer() {
                     ✓ Completed
                   </span>
                 )}
+
+                {completing && (
+                  <span className="text-xs text-muted">
+                    Confirming completion...
+                  </span>
+                )}
               </div>
 
               {/* LESSON CONTENT */}
@@ -728,22 +766,13 @@ export default function LessonPlayer() {
                 lesson={lessonData.lesson}
                 progress={lessonData.progress}
                 completed={lessonData.completed}
-                onWatchedEnough={() => markComplete({ silent: true })}
+                onCompletionReady={handleCompletionReady}
               />
 
               {/* LESSON ACTIONS */}
 
-              <div className="flex items-center justify-between gap-3 flex-wrap pt-2">
-                {!lessonData.completed ? (
-                  <button
-                    type="button"
-                    onClick={() => markComplete()}
-                    disabled={completing}
-                    className="bg-accent hover:bg-accent/90 text-white font-semibold px-5 py-2.5 rounded-xl text-sm transition disabled:opacity-50"
-                  >
-                    {completing ? "Saving..." : "Mark as complete"}
-                  </button>
-                ) : (
+              <div className="flex items-center justify-end gap-3 flex-wrap pt-2">
+                {lessonData.completed && (
                   <span className="text-xs font-semibold text-green">
                     ✓ Lesson completed
                   </span>
